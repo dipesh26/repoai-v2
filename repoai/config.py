@@ -1,0 +1,41 @@
+"""Constants and limits. Values here are design choices, not measurements."""
+
+VERSION = "0.1.0"
+SCHEMA = 1
+
+MAX_FILE_BYTES = 256 * 1024      # larger code files are listed but not read
+TIME_BUDGET_S = 40.0             # download plus read budget; after it, analysis is partial
+PROGRESS_EVERY_S = 1.5           # minimum seconds between progress events
+KEY_FILES = 30                   # how many key files the ranking returns
+MAX_SYMBOLS_PER_FILE = 200
+
+LANG_BY_EXT = {
+    ".py": "python",
+    ".js": "javascript", ".jsx": "javascript", ".mjs": "javascript", ".cjs": "javascript",
+    ".ts": "typescript", ".mts": "typescript", ".cts": "typescript",
+    ".tsx": "tsx",
+}
+
+BINARY_EXT = {
+    ".png", ".jpg", ".jpeg", ".gif", ".ico", ".svg", ".pdf", ".zip", ".gz", ".tar", ".jar",
+    ".class", ".exe", ".dll", ".so", ".dylib", ".bin", ".woff", ".woff2", ".ttf", ".eot",
+    ".mp3", ".mp4", ".mov", ".webm", ".whl", ".pyc", ".lock",
+}
+
+MANIFESTS = {
+    "readme.md", "readme.rst", "readme.txt", "readme", "package.json", "pyproject.toml",
+    "setup.py", "setup.cfg", "requirements.txt", "dockerfile", "go.mod", "pom.xml",
+    "cargo.toml", "makefile", "docker-compose.yml", "docker-compose.yaml", "tsconfig.json",
+}
+
+ENTRY_NAMES = {
+    "main.py", "app.py", "__main__.py", "manage.py", "wsgi.py", "asgi.py", "cli.py",
+    "index.js", "index.ts", "index.tsx", "main.js", "main.ts", "server.js", "server.ts",
+    "app.js", "app.ts",
+}
+
+LOW_PRIORITY_DIRS = {"tests", "test", "__tests__", "spec", "docs", "doc", "examples", "example",
+                     "benchmarks", "benchmark", "fixtures", "vendor", "third_party"}
+
+# status codes for each file in the result
+ST_NOT_CODE, ST_PARSED, ST_TOO_LARGE, ST_NOT_IN_ARCHIVE, ST_PARSE_ERROR, ST_BUDGET, ST_LINK = 0, 1, 2, 3, 4, 5, 6

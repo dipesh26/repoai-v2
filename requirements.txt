@@ -1,0 +1,5 @@
+fastapi
+tree-sitter>=0.25,<0.27
+tree-sitter-python>=0.23
+tree-sitter-javascript>=0.23
+tree-sitter-typescript>=0.23

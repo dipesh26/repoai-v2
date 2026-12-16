@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RepoAI</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">RepoAI</div>
+    <button id="theme" class="btn ghost" type="button" aria-label="Switch between dark and light theme">Light</button>
+  </header>
+
+  <main>
+    <section class="panel">
+      <h1>Understand a repository you did not write</h1>
+      <p class="muted">Paste a public GitHub link. RepoAI reads the code, maps how files import each other, and checks every file and import it names against the real code.</p>
+      <form id="form" novalidate>
+        <label for="repo">GitHub repository</label>
+        <div class="row">
+          <input id="repo" name="repo" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://github.com/owner/name">
+          <button id="go" class="btn primary" type="submit">Analyze</button>
+        </div>
+        <div id="keyrow" hidden>
+          <label for="key">Access key</label>
+          <input id="key" type="password" autocomplete="off" placeholder="Needed while the site is in development">
+        </div>
+        <p id="formerr" class="error" role="alert" hidden></p>
+      </form>
+    </section>
+
+    <section id="progress" class="panel" hidden>
+      <h2>Progress</h2>
+      <ol id="stages" class="stages">
+        <li data-stage="resolving">Finding the exact commit</li>
+        <li data-stage="listing">Reading the file list</li>
+        <li data-stage="downloading">Downloading the archive</li>
+        <li data-stage="reading">Reading source files</li>
+        <li data-stage="linking">Linking imports</li>
+      </ol>
+      <p id="status" class="muted" aria-live="polite"></p>
+    </section>
+
+    <section id="results" hidden>
+      <div class="panel">
+        <h2 id="title"></h2>
+        <p id="commit" class="muted mono"></p>
+        <dl id="stats" class="stats"></dl>
+      </div>
+      <div class="panel" id="notesbox" hidden>
+        <h2>Notes on this analysis</h2>
+        <ul id="notes" class="plain"></ul>
+      </div>
+      <div class="panel">
+        <h2>Key files</h2>
+        <p class="muted">Ranked from the code itself: project files, entry points and files many others import.</p>
+        <div class="scroll"><table id="keyfiles"><thead><tr><th>File</th><th>Why</th></tr></thead><tbody></tbody></table></div>
+      </div>
+      <div class="grid2">
+        <div class="panel"><h2>External packages</h2><ul id="external" class="bars"></ul></div>
+        <div class="panel"><h2>Top folders</h2><ul id="dirs" class="bars"></ul></div>
+      </div>
+      <div class="panel">
+        <h2>Files</h2>
+        <label for="filter">Filter by path</label>
+        <input id="filter" type="text" autocomplete="off" spellcheck="false" placeholder="for example models/dag">
+        <p id="filecount" class="muted"></p>
+        <ul id="files" class="plain mono small"></ul>
+      </div>
+      <div class="panel">
+        <h2>Timings</h2>
+        <div class="scroll"><table id="timings"><tbody></tbody></table></div>
+        <details>
+          <summary>Diagnostics</summary>
+          <p class="muted">Whether progress arrived live or all at once, and how big the response was.</p>
+          <pre id="diag" class="mono small"></pre>
+          <button id="copy" class="btn" type="button">Copy diagnostics</button>
+        </details>
+      </div>
+    </section>
+  </main>
+  <script src="/static/app.js"></script>
+</body>
+</html>

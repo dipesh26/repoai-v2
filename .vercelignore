@@ -1,0 +1,5 @@
+tests/
+docs/
+.venv/
+__pycache__/
+*.md

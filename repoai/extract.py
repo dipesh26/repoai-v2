@@ -1,0 +1,291 @@
+"""Read imports and top-level symbols from source files.
+
+Meaning of "imports" (the same for both backends, so they can be compared):
+  Python: import statements reachable without entering a function or class body
+          (module level, and inside if/try/with/for/while at module level).
+  JavaScript and TypeScript: static `import ... from`, `import 'x'` and `export ... from`
+          at the top level of the file.
+Meaning of "symbols": top-level functions and classes (plus methods of those classes) for Python;
+  top-level functions, classes, interfaces, type aliases and enums (plus class methods) for JS and TS.
+
+Backends: tree-sitter (preferred) and a pure-Python fallback (the `ast` module for Python, regular
+expressions for JS and TS). The result records which backend handled each language.
+"""
+import ast
+import re
+from dataclasses import dataclass, field
+from importlib import metadata
+
+from .config import MAX_SYMBOLS_PER_FILE
+
+
+@dataclass
+class ImportRef:
+    module: str          # python: dotted module without leading dots; js/ts: the specifier as written
+    level: int = 0       # python relative import level (number of leading dots)
+    names: tuple = ()    # python `from x import a, b` names
+    line: int = 0
+
+
+@dataclass
+class Symbol:
+    name: str
+    kind: str            # function, class, method, interface, type, enum
+    line: int
+    parent: str = ""
+
+
+@dataclass
+class Facts:
+    imports: list = field(default_factory=list)
+    symbols: list = field(default_factory=list)
+    syntax_error: bool = False
+    lines: int = 0
+
+
+# ---------------------------------------------------------------- fallback backend
+def _py_fallback(data):
+    text = data.decode("utf-8", "replace")
+    lines = text.count("\n") + 1
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return Facts(syntax_error=True, lines=lines)
+    imports, symbols = [], []
+
+    def visit(body):
+        for st in body:
+            if isinstance(st, ast.Import):
+                for a in st.names:
+                    imports.append(ImportRef(a.name, 0, (), st.lineno))
+            elif isinstance(st, ast.ImportFrom):
+                if st.module == "__future__":
+                    continue
+                imports.append(ImportRef(st.module or "", st.level or 0, tuple(a.name for a in st.names), st.lineno))
+            elif isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                continue
+            else:
+                for attr in ("body", "orelse", "finalbody"):
+                    val = getattr(st, attr, None)
+                    if isinstance(val, list):
+                        visit(val)
+                for h in getattr(st, "handlers", []) or []:
+                    visit(h.body)
+                for c in getattr(st, "cases", []) or []:
+                    visit(c.body)
+
+    visit(tree.body)
+    for st in tree.body:
+        if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            symbols.append(Symbol(st.name, "function", st.lineno))
+        elif isinstance(st, ast.ClassDef):
+            symbols.append(Symbol(st.name, "class", st.lineno))
+            for m in st.body:
+                if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    symbols.append(Symbol(m.name, "method", m.lineno, st.name))
+    imports.sort(key=lambda i: i.line)
+    return Facts(imports, symbols[:MAX_SYMBOLS_PER_FILE], False, lines)
+
+
+_JS_IMPORT = re.compile(
+    r"""^[ \t]*(?:import\s+(?:type\s+)?(?:[^'";]*?\s+from\s+)?|export\s+(?:type\s+)?(?:\*(?:\s+as\s+\w+)?|\{[^}]*\})\s+from\s+)(['"])([^'"\n]+)\1""",
+    re.M | re.S,
+)
+_JS_SYMBOLS = [
+    ("function", re.compile(r"^[ \t]*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)", re.M)),
+    ("class", re.compile(r"^[ \t]*(?:export\s+)?(?:default\s+)?(?:abstract\s+)?class\s+([A-Za-z_$][\w$]*)", re.M)),
+    ("interface", re.compile(r"^[ \t]*(?:export\s+)?interface\s+([A-Za-z_$][\w$]*)", re.M)),
+    ("type", re.compile(r"^[ \t]*(?:export\s+)?type\s+([A-Za-z_$][\w$]*)\s*(?:<[^=]*>)?\s*=", re.M)),
+    ("enum", re.compile(r"^[ \t]*(?:export\s+)?(?:const\s+)?enum\s+([A-Za-z_$][\w$]*)", re.M)),
+]
+
+
+def _js_fallback(data):
+    text = data.decode("utf-8", "replace")
+    imports, symbols = [], []
+    for m in _JS_IMPORT.finditer(text):
+        imports.append(ImportRef(m.group(2), 0, (), text.count("\n", 0, m.start()) + 1))
+    for kind, rx in _JS_SYMBOLS:
+        for m in rx.finditer(text):
+            symbols.append(Symbol(m.group(1), kind, text.count("\n", 0, m.start()) + 1))
+    symbols.sort(key=lambda s: s.line)
+    return Facts(imports, symbols[:MAX_SYMBOLS_PER_FILE], False, text.count("\n") + 1)
+
+
+def fallback_extract(lang, data):
+    return _py_fallback(data) if lang == "python" else _js_fallback(data)
+
+
+# ---------------------------------------------------------------- tree-sitter backend
+PY_CONTAINERS = {"module", "block", "if_statement", "elif_clause", "else_clause", "try_statement",
+                 "except_clause", "except_group_clause", "finally_clause", "with_statement",
+                 "for_statement", "while_statement", "match_statement", "case_clause"}
+PY_IMPORTS = {"import_statement", "import_from_statement"}
+JS_DECL_KIND = {"function_declaration": "function", "generator_function_declaration": "function",
+                "class_declaration": "class", "abstract_class_declaration": "class",
+                "interface_declaration": "interface", "type_alias_declaration": "type", "enum_declaration": "enum"}
+JS_FUNC_VALUES = {"arrow_function", "function_expression", "function", "generator_function"}
+
+
+def _text(node):
+    return node.text.decode("utf-8", "replace") if node is not None else ""
+
+
+def _statement_imports(text, line):
+    """Turn the text of one import statement into ImportRef objects using Python's own parser."""
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return []
+    out = []
+    for st in tree.body:
+        ln = line + st.lineno - 1
+        if isinstance(st, ast.Import):
+            out += [ImportRef(a.name, 0, (), ln) for a in st.names]
+        elif isinstance(st, ast.ImportFrom) and st.module != "__future__":
+            out.append(ImportRef(st.module or "", st.level or 0, tuple(a.name for a in st.names), ln))
+    return out
+
+
+class TreeSitterBackend:
+    LANGS = ("python", "javascript", "typescript", "tsx")
+
+    def __init__(self):
+        from tree_sitter import Language, Parser  # raises ImportError if not installed
+        self._Language, self._Parser = Language, Parser
+        self.parsers, self.errors = {}, {}
+        for lang in self.LANGS:
+            try:
+                self.parsers[lang] = self._build(lang)
+            except Exception as e:
+                self.errors[lang] = f"{type(e).__name__}: {str(e)[:120]}"
+        if not self.parsers:
+            raise ImportError("no tree-sitter grammar could be loaded: " + str(self.errors))
+
+    def _build(self, lang):
+        if lang == "python":
+            import tree_sitter_python as m
+            lang_obj = m.language()
+        elif lang == "javascript":
+            import tree_sitter_javascript as m
+            lang_obj = m.language()
+        elif lang == "typescript":
+            import tree_sitter_typescript as m
+            lang_obj = m.language_typescript()
+        else:
+            import tree_sitter_typescript as m
+            lang_obj = m.language_tsx()
+        return self._Parser(self._Language(lang_obj))
+
+    def supports(self, lang):
+        return lang in self.parsers
+
+    def versions(self):
+        out = {}
+        for pkg in ("tree-sitter", "tree-sitter-python", "tree-sitter-javascript", "tree-sitter-typescript"):
+            try:
+                out[pkg] = metadata.version(pkg)
+            except Exception:
+                out[pkg] = "not installed"
+        return out
+
+    def extract(self, lang, data):
+        root = self.parsers[lang].parse(data).root_node
+        facts = _py_ts(root) if lang == "python" else _js_ts(root)
+        facts.syntax_error = bool(getattr(root, "has_error", False))
+        facts.lines = data.count(b"\n") + 1
+        return facts
+
+
+def _py_ts(root):
+    imports, stack = [], [root]
+    while stack:
+        node = stack.pop()
+        for ch in node.children:
+            if ch.type in PY_IMPORTS:
+                imports += _statement_imports(_text(ch), ch.start_point[0] + 1)
+            elif ch.type in PY_CONTAINERS:
+                stack.append(ch)
+    imports.sort(key=lambda i: i.line)
+    symbols = []
+    for ch in root.children:
+        d = ch.child_by_field_name("definition") if ch.type == "decorated_definition" else ch
+        if d is None:
+            continue
+        if d.type == "function_definition":
+            symbols.append(Symbol(_text(d.child_by_field_name("name")), "function", d.start_point[0] + 1))
+        elif d.type == "class_definition":
+            cname = _text(d.child_by_field_name("name"))
+            symbols.append(Symbol(cname, "class", d.start_point[0] + 1))
+            body = d.child_by_field_name("body")
+            for m in (body.children if body is not None else []):
+                dd = m.child_by_field_name("definition") if m.type == "decorated_definition" else m
+                if dd is not None and dd.type == "function_definition":
+                    symbols.append(Symbol(_text(dd.child_by_field_name("name")), "method", dd.start_point[0] + 1, cname))
+    return Facts(imports, symbols[:MAX_SYMBOLS_PER_FILE])
+
+
+def _js_ts(root):
+    imports, symbols = [], []
+
+    def add_decl(node):
+        kind = JS_DECL_KIND.get(node.type)
+        if kind:
+            name = _text(node.child_by_field_name("name"))
+            symbols.append(Symbol(name, kind, node.start_point[0] + 1))
+            if kind == "class":
+                body = node.child_by_field_name("body")
+                for m in (body.children if body is not None else []):
+                    if m.type == "method_definition":
+                        symbols.append(Symbol(_text(m.child_by_field_name("name")), "method", m.start_point[0] + 1, name))
+        elif node.type in ("lexical_declaration", "variable_declaration"):
+            for d in node.children:
+                if d.type == "variable_declarator":
+                    val = d.child_by_field_name("value")
+                    if val is not None and val.type in JS_FUNC_VALUES:
+                        symbols.append(Symbol(_text(d.child_by_field_name("name")), "function", d.start_point[0] + 1))
+
+    for ch in root.children:
+        if ch.type in ("import_statement", "export_statement"):
+            src = ch.child_by_field_name("source")
+            if src is not None:
+                imports.append(ImportRef(_text(src).strip("'\"`"), 0, (), ch.start_point[0] + 1))
+            decl = ch.child_by_field_name("declaration") if ch.type == "export_statement" else None
+            if decl is not None:
+                add_decl(decl)
+        else:
+            add_decl(ch)
+    return Facts(imports, symbols[:MAX_SYMBOLS_PER_FILE])
+
+
+# ---------------------------------------------------------------- selector
+class Extractor:
+    """Uses tree-sitter where it works and the fallback everywhere else."""
+
+    def __init__(self, allow_tree_sitter=True):
+        self.ts, self.ts_error, self.ts_file_errors = None, None, 0
+        if allow_tree_sitter:
+            try:
+                self.ts = TreeSitterBackend()
+            except Exception as e:
+                self.ts_error = f"{type(e).__name__}: {str(e)[:160]}"
+
+    def backend_for(self, lang):
+        return "tree-sitter" if self.ts and self.ts.supports(lang) else "fallback"
+
+    def extract(self, lang, data):
+        if self.ts and self.ts.supports(lang):
+            try:
+                return self.ts.extract(lang, data)
+            except Exception:
+                self.ts_file_errors += 1
+        return fallback_extract(lang, data)
+
+    def info(self):
+        langs = ("python", "javascript", "typescript", "tsx")
+        return {
+            "parsers": {lang: self.backend_for(lang) for lang in langs},
+            "tree_sitter_versions": self.ts.versions() if self.ts else None,
+            "tree_sitter_error": self.ts_error,
+            "grammar_errors": self.ts.errors if self.ts else None,
+        }
