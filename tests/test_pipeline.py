@@ -113,6 +113,27 @@ class PipelineTests(unittest.TestCase):
         self.assertTrue(any("time budget" in n for n in r["notes"]))
         self.assertIn(ST_BUDGET, r["status"])
 
+    def test_unread_languages_are_reported(self):
+        files = {"README.md": b"# r\n", "app.py": b"import os\n"}
+        files.update({f"cmd/m{i}.go": b"package main\n" for i in range(30)})
+        with MockGitHub(files) as m:
+            r = result_of(run(m))
+        self.assertEqual(r["unsupported"], {"Go": 30})
+        self.assertTrue(any("30 files in other languages (Go 30)" in n for n in r["notes"]))
+
+    def test_repo_with_nothing_readable_says_so_first(self):
+        files = {"README.md": b"# r\n"}
+        files.update({f"pkg/f{i}.go": b"package x\n" for i in range(5)})
+        with MockGitHub(files) as m:
+            r = result_of(run(m))
+        self.assertTrue(r["notes"][0].startswith("No Python, JavaScript or TypeScript files were found"))
+        self.assertEqual(r["edges"], [])
+
+    def test_archive_size_is_reported(self):
+        with sample() as m:
+            r = result_of(run(m))
+        self.assertIn("archive_mb", r["timings"])
+
     def test_missing_repo_is_a_clean_error(self):
         with sample() as m:
             events = list(pipeline.analyze("o/missing", "HEAD", extractor=Extractor(allow_tree_sitter=False)))

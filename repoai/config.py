@@ -39,3 +39,12 @@ LOW_PRIORITY_DIRS = {"tests", "test", "__tests__", "spec", "docs", "doc", "examp
 
 # status codes for each file in the result
 ST_NOT_CODE, ST_PARSED, ST_TOO_LARGE, ST_NOT_IN_ARCHIVE, ST_PARSE_ERROR, ST_BUDGET, ST_LINK = 0, 1, 2, 3, 4, 5, 6
+
+# Common code extensions in languages RepoAI does not read yet. Used only to tell the user what was left out.
+OTHER_LANGS = {
+    ".go": "Go", ".java": "Java", ".kt": "Kotlin", ".rs": "Rust", ".c": "C", ".h": "C and C++ headers",
+    ".cc": "C++", ".cpp": "C++", ".cs": "C#", ".rb": "Ruby", ".php": "PHP", ".swift": "Swift",
+    ".scala": "Scala", ".m": "Objective-C", ".sh": "Shell", ".bash": "Shell", ".sql": "SQL", ".dart": "Dart",
+    ".lua": "Lua", ".r": "R", ".ex": "Elixir", ".exs": "Elixir", ".erl": "Erlang", ".hs": "Haskell",
+    ".clj": "Clojure", ".vue": "Vue", ".svelte": "Svelte", ".pl": "Perl", ".ps1": "PowerShell",
+}

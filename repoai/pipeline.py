@@ -63,7 +63,8 @@ def analyze(repo, ref="HEAD", budget_s=TIME_BUDGET_S, extractor=None, clock=time
         t = clock()
         buf = github.download_zip(repo, sha, deadline, clock)
         timings["download_s"] = round(clock() - t, 2)
-        yield ev("downloaded", zip_mb=round(buf.tell() / 1048576, 1), seconds=timings["download_s"])
+        timings["archive_mb"] = round(buf.tell() / 1048576, 1)
+        yield ev("downloaded", zip_mb=timings["archive_mb"], seconds=timings["download_s"])
 
         yield ev("stage", stage="reading")
         extractor = extractor or Extractor()
@@ -143,6 +144,18 @@ def analyze(repo, ref="HEAD", budget_s=TIME_BUDGET_S, extractor=None, clock=time
         alias = sum(v for k, v in unresolved.items() if k.startswith("path alias"))
         if alias:
             notes.append(f"{alias} imports use path aliases that need tsconfig settings, so they are not in the dependency map.")
+        other = graph.unsupported_counts(paths)
+        supported_files = sum(graph.language_counts(paths).values())
+        if other:
+            total_other = sum(other.values())
+            top = ", ".join(f"{name} {n:,}" for name, n in list(other.items())[:6])
+            if supported_files == 0:
+                notes.insert(0, "No Python, JavaScript or TypeScript files were found, so no dependency map could be built. "
+                                f"The code here is in other languages ({top}), which RepoAI does not read yet.")
+            elif total_other >= max(25, supported_files // 4):
+                notes.append("RepoAI reads Python, JavaScript and TypeScript for now. This repository also has "
+                             f"{total_other:,} files in other languages ({top}). They are listed but not read, "
+                             "so the dependency map and symbols leave them out.")
         info = extractor.info()
         used = {lang_of[p] for p in facts}
         for lang in sorted(used):
@@ -161,6 +174,7 @@ def analyze(repo, ref="HEAD", budget_s=TIME_BUDGET_S, extractor=None, clock=time
             "status": status,
             "status_counts": dict(counts),
             "languages": graph.language_counts(paths),
+            "unsupported": other,
             "top_dirs": graph.top_dirs(paths),
             "edges": sorted([idx[s], idx[d]] for s, d in edges),
             "external": dict(externals.most_common(60)),

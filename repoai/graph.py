@@ -3,7 +3,7 @@ import math
 import os
 from collections import Counter
 
-from .config import ENTRY_NAMES, KEY_FILES, LANG_BY_EXT, LOW_PRIORITY_DIRS, MANIFESTS
+from .config import ENTRY_NAMES, KEY_FILES, LANG_BY_EXT, LOW_PRIORITY_DIRS, MANIFESTS, OTHER_LANGS
 
 
 def readme_present(paths):
@@ -51,3 +51,13 @@ def language_counts(paths):
 def top_dirs(paths, limit=15):
     counts = Counter(p.split("/", 1)[0] for p in paths if "/" in p)
     return [[name, n] for name, n in counts.most_common(limit)]
+
+
+def unsupported_counts(paths):
+    """Files in code languages RepoAI does not read yet, by language name, largest first."""
+    counts = Counter()
+    for p in paths:
+        name = OTHER_LANGS.get(os.path.splitext(p)[1].lower())
+        if name:
+            counts[name] += 1
+    return dict(counts.most_common())

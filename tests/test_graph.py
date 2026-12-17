@@ -1,6 +1,6 @@
 import unittest
 
-from repoai.graph import language_counts, rank_key_files, readme_present, top_dirs
+from repoai.graph import language_counts, rank_key_files, readme_present, top_dirs, unsupported_counts
 
 
 class GraphTests(unittest.TestCase):
@@ -28,6 +28,11 @@ class GraphTests(unittest.TestCase):
         self.assertEqual(language_counts(["a.py", "b.ts", "c.tsx", "d.md", "e.js"]),
                          {"python": 1, "typescript": 1, "tsx": 1, "javascript": 1})
         self.assertEqual(top_dirs(["a/x", "a/y", "b/z", "top.py"]), [["a", 2], ["b", 1]])
+
+    def test_unsupported_languages_are_counted(self):
+        got = unsupported_counts(["a.go", "b.go", "c.rs", "d.cc", "e.cpp", "f.py", "g.md"])
+        self.assertEqual(got, {"Go": 2, "C++": 2, "Rust": 1})
+        self.assertEqual(list(got)[0], "Go")
 
 
 if __name__ == "__main__":

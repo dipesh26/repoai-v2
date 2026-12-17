@@ -39,8 +39,17 @@ RepoAI: paste a public GitHub link, get a verified overview, dependency map, fil
 34. Milestone order and dates below.
 35. Repository: github.com/dipesh26/repoai-v2 (public). Version 1 is untouched. Local folder: C:\Users\dipesh\Downloads\repoai-v2. Secrets only in environment variables.
 
+36. Dependency versions are pinned to what worked on Vercel: tree-sitter 0.26.1, tree-sitter-python 0.25.0, tree-sitter-javascript 0.25.0, tree-sitter-typescript 0.23.2.
+37. Language scope for version 1: Python, JavaScript, TypeScript and TSX. Other languages are listed and reported as not read. Go and Java may come later if time allows (to be confirmed).
+
 ## Milestones (my effort estimates, not promises)
 1 backend core and first page (by about 22 Dec). 2 AI layer. 3 real UI. Then 6 saved repos and capacity guard, 7 deploy hardening and Privacy and Terms (by about 26 Dec). Then 4 chat and 5 folder upload if on schedule (27 to 28 Dec; decide on 24 Dec). 8 evaluation mode. 9 rehearsal on college internet and submission pack (29 to 30 Dec).
+
+## Measured on the live site (Vercel Hobby, 16 December 2026, one run each, not paper numbers)
+- apache/airflow, commit 02dd49e: 16,118 files in git, 9,737 source files read, 25,751 import links, not partial. Total 22.85 s: resolve 0.15, file list 0.49, download 8.18, read 13.37, link 0.41. About 15 CPU seconds per analysis. Result 5.7 MB, delivered by streaming. Progress arrived live.
+- kubernetes/kubernetes: 32,119 files in git, but only 9 source files read, because the code is Go (not read yet). 9.8 s, mostly the 8 s download.
+- tree-sitter runs on Vercel (Python 3.12.16): all four grammars load.
+- Capacity: at about 15 CPU seconds per Airflow-size analysis, Hobby's 4 CPU-hours is roughly 950 such analyses a month if Vercel counts CPU the same way. Smaller repos cost less. A CPU guard is needed before the public launch.
 
 ## Measured earlier (feasibility probes, 1 December 2026, apache/airflow, small sample, not paper numbers)
 - Render Free: 16.5 to 19.8 s download plus read. 0.15 CPU, 512 MiB. Wake-up after idle 17.6 s (1 sample).
