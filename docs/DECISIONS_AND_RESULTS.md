@@ -42,6 +42,9 @@ RepoAI: paste a public GitHub link, get a verified overview, dependency map, fil
 36. Dependency versions are pinned to what worked on Vercel: tree-sitter 0.26.1, tree-sitter-python 0.25.0, tree-sitter-javascript 0.25.0, tree-sitter-typescript 0.23.2.
 37. Language scope for version 1: Python, JavaScript, TypeScript and TSX. Other languages are listed and reported as not read. Go and Java may come later if time allows (to be confirmed).
 
+38. AI layer lives in repoai/ai: catalog (rules and limits table), providers, discovery, router, store. Marks and counters use memory until Upstash is set up (needed for the capacity guard in milestone 6).
+39. A model with no limits recorded from the dashboard is reported but not used (for example gemini-3.5-flash and gemini-3.7-flash). Only one uncached analysis runs per server at a time (milestone 6).
+
 ## Milestones (my effort estimates, not promises)
 1 backend core and first page (by about 22 Dec). 2 AI layer. 3 real UI. Then 6 saved repos and capacity guard, 7 deploy hardening and Privacy and Terms (by about 26 Dec). Then 4 chat and 5 folder upload if on schedule (27 to 28 Dec; decide on 24 Dec). 8 evaluation mode. 9 rehearsal on college internet and submission pack (29 to 30 Dec).
 
@@ -50,6 +53,10 @@ RepoAI: paste a public GitHub link, get a verified overview, dependency map, fil
 - kubernetes/kubernetes: 32,119 files in git, but only 9 source files read, because the code is Go (not read yet). 9.8 s, mostly the 8 s download.
 - tree-sitter runs on Vercel (Python 3.12.16): all four grammars load.
 - Capacity: at about 15 CPU seconds per Airflow-size analysis, Hobby's 4 CPU-hours is roughly 950 such analyses a month if Vercel counts CPU the same way. Smaller repos cost less. A CPU guard is needed before the public launch.
+
+- Two Airflow analyses at once (17 Dec): both ran on the same server instance and took about 40 s each (about 1.7 times one alone). Progress was still live. The second one finished at 39.8 s against the 40 s budget.
+- Vercel Active CPU matched our own CPU measurements: 46 s used for the project after five analyses, against about 47 s measured. So the capacity numbers above can be trusted.
+- All 55 tests pass on the laptop with the real tree-sitter parser (no skips).
 
 ## Measured earlier (feasibility probes, 1 December 2026, apache/airflow, small sample, not paper numbers)
 - Render Free: 16.5 to 19.8 s download plus read. 0.15 CPU, 512 MiB. Wake-up after idle 17.6 s (1 sample).

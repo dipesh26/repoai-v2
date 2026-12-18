@@ -32,3 +32,11 @@ Then open http://127.0.0.1:8000 in a browser.
 ## What "verified" means here
 The checker confirms that a named file, function, class, method or import exists in the code. It does not confirm that a
 description of what the code does is correct.
+
+## Checking AI models (needs your keys in the environment variables GEMINI_API_KEY and GROQ_API_KEY)
+```powershell
+.\.venv\Scripts\python.exe -m repoai.ai.cli discover
+.\.venv\Scripts\python.exe -m repoai.ai.cli probe gemini:gemini-3.5-flash-lite groq:openai/gpt-oss-20b
+```
+`discover` lists the models your keys can see and sorts them with the rules in `repoai/ai/catalog.py` (no quota used).
+`probe` makes one tiny call per model you name.
