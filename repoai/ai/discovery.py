@@ -35,11 +35,16 @@ def build_chains(infos):
     for i in sorted((i for i in infos if i.decision == "use"), key=lambda i: catalog.rank(i.id)):
         by[i.provider][i.tier].append((i.provider, i.id))
     g, q = by["gemini"], by["groq"]
+    lim = {(i.provider, i.id): (i.limits or {}) for i in infos}
     # Gemma (small, 16K tokens a minute) goes last among the small Gemini models.
     g["small"].sort(key=lambda p: p[1].startswith(catalog.GEMMA_PREFIX))
+    main = [p for p in g["small"] if lim[p].get("rpd", 0) >= 100 and not p[1].startswith(catalog.GEMMA_PREFIX)]
+    rest = [p for p in g["small"] if p not in main]
     return {
-        "summary": g["small"] + q["small"],
-        "overview": g["large"] + g["small"] + q["large"],
+        "summary": main + rest + q["small"],
+        # The big 20-a-day models are kept for testing and evaluation (decision 31), so the public overview
+        # starts with the two 500-a-day Lite models and only falls back to the big ones.
+        "overview": main + g["large"] + rest + q["large"],
         "chat": q["large"] + q["small"] + g["small"],
     }
 
@@ -56,3 +61,15 @@ def report(infos):
             why = f"  [{i.reason}]" if i.reason else ""
             lines.append(f"  {i.provider:7} {i.id:42} {i.tier:6}{lim}{why}")
     return "\n".join(lines)
+
+
+def default_infos(providers):
+    """Known good models, used if the live model list cannot be read. No network needed."""
+    out = []
+    for pid in catalog.PREFERENCE:
+        provider = "gemini" if pid.startswith("gemini") else "groq"
+        if provider not in providers:
+            continue
+        decision, tier, why, limits = catalog.classify(provider, pid)
+        out.append(ModelInfo(provider, pid, decision, tier or "", why, limits))
+    return out

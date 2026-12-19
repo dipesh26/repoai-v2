@@ -41,6 +41,7 @@
 
   // ---------- run
   let run = null;
+  let descCells = {};
   $("form").addEventListener("submit", (e) => { e.preventDefault(); start(); });
 
   function showError(msg) {
@@ -74,7 +75,11 @@
     $("progress").hidden = false;
     document.querySelectorAll("#stages li").forEach((li) => { li.dataset.state = ""; });
     $("status").textContent = "Starting...";
-    const url = "/api/analyze?repo=" + encodeURIComponent(parsed.repo) + "&ref=" + encodeURIComponent(parsed.ref);
+    const useAi = $("useai").checked;
+    document.querySelectorAll("#stages li[data-ai]").forEach((li) => { li.hidden = !useAi; });
+    $("overview").hidden = true;
+    $("howbox").hidden = true;
+    const url = "/api/analyze?repo=" + encodeURIComponent(parsed.repo) + "&ref=" + encodeURIComponent(parsed.ref) + (useAi ? "" : "&ai=0");
     try {
       const res = await fetch(url, { headers });
       if (!res.ok) {
@@ -114,6 +119,9 @@
       case "reading_start": s.textContent = "Reading " + fmt(ev.source_files) + " source files."; break;
       case "progress": s.textContent = "Read " + fmt(ev.read) + " of " + fmt(ev.of) + " source files."; break;
       case "result": run.result = ev.result; render(ev.result); break;
+      case "ai_progress": s.textContent = "Described " + fmt(ev.done) + " of " + fmt(ev.of) + " key files."; break;
+      case "ai": run.ai = ev.ai; renderAI(ev.ai); break;
+      case "ai_error": s.textContent = ev.message; break;
       case "error": showError(ev.message); s.textContent = ""; break;
       case "done": document.querySelectorAll("#stages li").forEach((li) => { li.dataset.state = "done"; }); s.textContent = "Done."; break;
       case "served": run.served = ev; updateDiag(); break;
@@ -167,10 +175,14 @@
 
     const tb = document.querySelector("#keyfiles tbody");
     clear(tb);
+    descCells = {};
     r.key_files.forEach((k) => {
       const tr = el("tr");
       tr.appendChild(el("td", k.path));
       tr.appendChild(el("td", k.reasons.join("; ")));
+      const d = el("td", null);
+      descCells[k.path] = d;
+      tr.appendChild(d);
       tb.appendChild(tr);
     });
 
@@ -187,6 +199,68 @@
     });
     $("filter").value = "";
     renderFiles("");
+    updateDiag();
+  }
+
+  function chips(parent, items) {
+    if (!items || !items.length) return;
+    const box = el("div", null, "chips");
+    items.forEach((t) => box.appendChild(el("span", t, "chip")));
+    parent.appendChild(box);
+  }
+
+  function renderAI(ai) {
+    Object.entries(ai.files || {}).forEach(([path, f]) => {
+      const cell = descCells[path];
+      if (!cell) return;
+      clear(cell);
+      if (f.summary) cell.appendChild(el("p", f.summary, "desc"));
+      cell.appendChild(el("span", f.role, "role"));
+      chips(cell, f.key_names);
+    });
+    const ov = ai.overview;
+    if (ov) {
+      $("overview").hidden = false;
+      $("purpose").textContent = ov.purpose || "";
+      const comps = $("components");
+      clear(comps);
+      ov.components.forEach((c) => {
+        const card = el("div", null, "card");
+        card.appendChild(el("strong", c.name));
+        if (c.description) card.appendChild(el("span", c.description));
+        chips(card, c.paths);
+        comps.appendChild(card);
+      });
+      $("starthere").hidden = !ov.start_here.length;
+      const sl = $("startlist");
+      clear(sl);
+      ov.start_here.forEach((s) => {
+        const li = el("li");
+        li.appendChild(el("span", s.path, "chip"));
+        if (s.reason) li.appendChild(el("span", "  " + s.reason));
+        sl.appendChild(li);
+      });
+      const models = new Set(Object.values(ai.files || {}).map((f) => f.model));
+      $("aiwho").textContent = "Written by " + ov.model + " (overview)" + (models.size ? " and " + Array.from(models).join(", ") + " (file descriptions)" : "") +
+        ". Names and paths are checked against the code; the wording is written by an AI model and is not checked.";
+    }
+    // provenance and problems
+    const tb = document.querySelector("#prov tbody");
+    clear(tb);
+    Object.entries((ai.provenance && ai.provenance.stages) || {}).forEach(([stage, s]) => {
+      Object.entries(s.models).forEach(([model, m]) => {
+        const tr = el("tr");
+        [stage, model, fmt(m.requests), fmt(m.prompt_tokens) + " / " + fmt(m.completion_tokens), String(m.seconds)].forEach((t) => tr.appendChild(el("td", t)));
+        tb.appendChild(tr);
+      });
+    });
+    const notes = $("provnotes");
+    clear(notes);
+    Object.entries((ai.provenance && ai.provenance.stages) || {}).forEach(([stage, s]) => {
+      Object.entries(s.fallbacks).forEach(([k, n]) => notes.appendChild(el("li", stage + ": " + k + " (" + n + "x)")));
+    });
+    (ai.errors || []).forEach((e) => notes.appendChild(el("li", "Problem: " + e)));
+    $("howbox").hidden = false;
     updateDiag();
   }
 
@@ -224,6 +298,8 @@
       progress_delivery: verdict(),
       events: run.events,
       served: run.served,
+      ai: run.ai && { provenance: run.ai.provenance, errors: run.ai.errors, timings: run.ai.timings,
+        files_described: Object.keys(run.ai.files || {}).length, overview: !!run.ai.overview },
       result: r && { repo: r.repo, commit: r.commit, files_in_git: r.paths.length, edges: r.edges.length, partial: r.partial,
         status_counts: r.status_counts, notes: r.notes, timings: r.timings, meta: r.meta },
     };

@@ -13,6 +13,10 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
 from repoai import pipeline
+from repoai.ai import discovery
+from repoai.ai.providers import GeminiClient, GroqClient, clean_key
+from repoai.ai.router import Router
+from repoai.ai.store import get_store
 from repoai.config import VERSION
 
 BASE = Path(__file__).parent
@@ -24,6 +28,8 @@ REF_RE = re.compile(r"^[A-Za-z0-9_./-]{1,100}$")
 STATIC = {"app.js": "text/javascript", "style.css": "text/css"}
 NOBUF = {"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"}
 _extractor = None
+_models = {"at": 0.0, "infos": None, "source": ""}
+_store = None
 
 
 def clean(s):
@@ -36,6 +42,37 @@ def get_extractor():
         from repoai.extract import Extractor
         _extractor = Extractor()
     return _extractor
+
+
+def ai_clients():
+    clients = {}
+    if clean_key(os.environ.get("GEMINI_API_KEY")):
+        clients["gemini"] = GeminiClient(os.environ["GEMINI_API_KEY"])
+    if clean_key(os.environ.get("GROQ_API_KEY")):
+        clients["groq"] = GroqClient(os.environ["GROQ_API_KEY"])
+    return clients
+
+
+def model_infos(clients):
+    """Discovered models, cached for 6 hours per server instance. Falls back to the known list if listing fails."""
+    if _models["infos"] is None or time.time() - _models["at"] > 6 * 3600:
+        try:
+            _models["infos"], _models["source"] = discovery.discover(clients), "live model list"
+        except Exception:
+            _models["infos"], _models["source"] = discovery.default_infos(clients), "built-in list (live list failed)"
+        _models["at"] = time.time()
+    return _models["infos"]
+
+
+def make_router():
+    global _store
+    clients = ai_clients()
+    if not clients:
+        return None
+    infos = model_infos(clients)
+    _store = _store or get_store()
+    limits = {(i.provider, i.id): i.limits for i in infos if i.limits}
+    return Router(clients, discovery.build_chains(infos), limits, _store)
 
 
 def access_required():
@@ -88,15 +125,30 @@ def _guard(request, repo, ref):
     return None
 
 
+@app.get("/api/models")
+def models(request: Request):
+    if not access_ok(request):
+        return JSONResponse({"error": "bad_key", "message": "The access key is missing or wrong."}, status_code=401)
+    clients = ai_clients()
+    if not clients:
+        return {"keys": [], "message": "No AI keys are set on the server."}
+    infos = model_infos(clients)
+    return {"keys": sorted(clients), "source": _models["source"], "store": type(_store or get_store()).__name__,
+            "chains": {k: [m for _, m in v] for k, v in discovery.build_chains(infos).items()},
+            "models": [{"provider": i.provider, "id": i.id, "decision": i.decision, "tier": i.tier, "reason": i.reason}
+                       for i in infos]}
+
+
 @app.get("/api/analyze")
-def analyze(request: Request, repo: str, ref: str = "HEAD"):
+def analyze(request: Request, repo: str, ref: str = "HEAD", ai: int = 1):
     bad = _guard(request, repo, ref)
     if bad:
         return bad
+    router = make_router() if ai else None
 
     def stream():
         size = 0
-        for ev in pipeline.analyze(repo, ref, extractor=get_extractor()):
+        for ev in pipeline.analyze(repo, ref, extractor=get_extractor(), router=router):
             line = json.dumps(ev, separators=(",", ":")) + "\n"
             if ev["event"] == "result":
                 size = len(line)

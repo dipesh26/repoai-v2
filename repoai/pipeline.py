@@ -17,7 +17,7 @@ from .config import (LANG_BY_EXT, LOW_PRIORITY_DIRS, MAX_FILE_BYTES, PROGRESS_EV
                      ST_BUDGET, ST_LINK, ST_NOT_CODE, ST_NOT_IN_ARCHIVE, ST_PARSE_ERROR, ST_PARSED,
                      ST_TOO_LARGE, TIME_BUDGET_S, VERSION)
 from .extract import Extractor
-from .verify import encode_symbol
+from .verify import RepoIndex, encode_symbol
 
 STATUS_NAMES = {ST_NOT_CODE: "not_code", ST_PARSED: "read", ST_TOO_LARGE: "too_large",
                 ST_NOT_IN_ARCHIVE: "not_in_archive", ST_PARSE_ERROR: "parse_error",
@@ -31,7 +31,7 @@ def priority(path):
     return (1 if low else 0, path.count("/"), path)
 
 
-def analyze(repo, ref="HEAD", budget_s=TIME_BUDGET_S, extractor=None, clock=time.perf_counter):
+def analyze(repo, ref="HEAD", budget_s=TIME_BUDGET_S, extractor=None, clock=time.perf_counter, router=None, ai_pins=None):
     t0 = clock()
     deadline = t0 + budget_s
     cpu0 = time.process_time()
@@ -74,10 +74,12 @@ def analyze(repo, ref="HEAD", budget_s=TIME_BUDGET_S, extractor=None, clock=time
         cpu_t = time.process_time()
         facts, syntax_errors, budget_hit = {}, 0, False
         with zipfile.ZipFile(buf) as z:
-            members = {}
+            members, member_name = {}, {}
             for info in z.infolist():
                 if not info.is_dir():
-                    members[info.filename.split("/", 1)[1] if "/" in info.filename else info.filename] = info
+                    rel = info.filename.split("/", 1)[1] if "/" in info.filename else info.filename
+                    members[rel] = info
+                    member_name[rel] = info.filename
             cands = []
             for p in paths:
                 lang = LANG_BY_EXT.get(os.path.splitext(p)[1].lower())
@@ -190,6 +192,28 @@ def analyze(repo, ref="HEAD", budget_s=TIME_BUDGET_S, extractor=None, clock=time
         timings["total_cpu_s"] = round(time.process_time() - cpu0, 2)
         result["timings"] = timings
         yield ev("result", result=result)
+        if router is not None:
+            from .ai import tasks
+            t_ai = clock()
+            zr = zipfile.ZipFile(buf)
+            try:
+                def read(path):
+                    name = member_name.get(path)
+                    return zr.read(name) if name else None
+
+                ctx = {"repo": repo, "commit": sha, "paths": paths, "facts": facts, "lang_of": lang_of, "read": read,
+                       "index": RepoIndex.from_facts(paths, facts, edges, ext_by_file), "key_files": key_files,
+                       "languages": result["languages"], "top_dirs": result["top_dirs"], "external": result["external"],
+                       "unsupported": result["unsupported"]}
+                for e in tasks.run_ai(router, ctx, pins=ai_pins):
+                    kind = e.pop("event")
+                    yield ev(kind, **e)
+            except Exception as e:
+                yield ev("ai_error", message=f"The AI stage stopped ({type(e).__name__}). The structure above is complete.")
+            finally:
+                zr.close()
+            timings["ai_s"] = round(clock() - t_ai, 2)
+            timings["total_with_ai_s"] = round(clock() - t0, 2)
         yield ev("done", timings=timings, partial=result["partial"])
     except github.GitHubError as e:
         yield ev("error", code=e.code, message=e.message)

@@ -45,6 +45,11 @@ RepoAI: paste a public GitHub link, get a verified overview, dependency map, fil
 38. AI layer lives in repoai/ai: catalog (rules and limits table), providers, discovery, router, store. Marks and counters use memory until Upstash is set up (needed for the capacity guard in milestone 6).
 39. A model with no limits recorded from the dashboard is reported but not used (for example gemini-3.5-flash and gemini-3.7-flash). Only one uncached analysis runs per server at a time (milestone 6).
 
+40. What an AI description may show: any sentence naming a file, folder, function, class or package that does not exist is removed; path lists are cut to real paths; components with no real path are dropped. The wording itself is AI-written and labeled as not checked. "Verified" means the names exist, not that the description is right.
+41. The structure result is sent first (about 23 s for Airflow). The AI stage follows (key file descriptions in parallel, then the overview), so a usable result never waits for AI. Time budgets: about 20 s for descriptions, about 28 s for the overview.
+42. Public overview chain starts with the two 500-a-day Lite models. The big 20-a-day models are kept for testing and evaluation (decision 31). Groq limits are learned from response headers (on 17 Dec gpt-oss-20b reported 100 requests a day, 1,000 on 14 Dec).
+43. Keys on Vercel: GEMINI_API_KEY now (marked sensitive). GROQ_API_KEY when chat is built. Upstash in milestone 6.
+
 ## Milestones (my effort estimates, not promises)
 1 backend core and first page (by about 22 Dec). 2 AI layer. 3 real UI. Then 6 saved repos and capacity guard, 7 deploy hardening and Privacy and Terms (by about 26 Dec). Then 4 chat and 5 folder upload if on schedule (27 to 28 Dec; decide on 24 Dec). 8 evaluation mode. 9 rehearsal on college internet and submission pack (29 to 30 Dec).
 
@@ -57,6 +62,8 @@ RepoAI: paste a public GitHub link, get a verified overview, dependency map, fil
 - Two Airflow analyses at once (17 Dec): both ran on the same server instance and took about 40 s each (about 1.7 times one alone). Progress was still live. The second one finished at 39.8 s against the 40 s budget.
 - Vercel Active CPU matched our own CPU measurements: 46 s used for the project after five analyses, against about 47 s measured. So the capacity numbers above can be trusted.
 - All 55 tests pass on the laptop with the real tree-sitter parser (no skips).
+
+- AI layer against the real services (17 Dec, 1 request each): gemini-3.5-flash-lite answered in 1.9 s; groq gpt-oss-20b in 1.1 s. Model list: 70 Gemini and 11 Groq models; 10 usable, 10 reported but not used, 43 excluded.
 
 ## Measured earlier (feasibility probes, 1 December 2026, apache/airflow, small sample, not paper numbers)
 - Render Free: 16.5 to 19.8 s download plus read. 0.15 CPU, 512 MiB. Wake-up after idle 17.6 s (1 sample).

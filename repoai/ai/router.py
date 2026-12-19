@@ -101,8 +101,25 @@ class Router:
         self.store.incr(f"rpm:{provider}:{model}:{b}", 1, ttl=120)
         self.store.incr(f"tpm:{provider}:{model}:{b}", tokens, ttl=120)
 
+    def _learn(self, provider, model, reply):
+        """Groq reports its real limits in headers. Use them instead of the table."""
+        h = reply.headers or {}
+        try:
+            lim = dict(self.limits.get((provider, model)) or {})
+            if h.get("x-ratelimit-limit-requests"):
+                lim["rpd"] = int(h["x-ratelimit-limit-requests"])
+            if h.get("x-ratelimit-limit-tokens"):
+                lim["tpm"] = int(h["x-ratelimit-limit-tokens"])
+            if lim:
+                self.limits[(provider, model)] = lim
+            if h.get("x-ratelimit-remaining-requests") == "0":
+                from .providers import parse_duration
+                self._mark(provider, model, parse_duration(h.get("x-ratelimit-reset-requests")) or 3600, "daily limit used up")
+        except (ValueError, TypeError):
+            pass
+
     # ---------------------------------------------------------------- the call
-    def call(self, stage, prompt, max_tokens, budget_s=30.0, pin=None, temperature=0.2):
+    def call(self, stage, prompt, max_tokens, budget_s=30.0, pin=None, temperature=0.2, per_call_timeout=20.0):
         est_in = max(1, len(prompt) // 3)            # rough: about 3 characters per token
         tokens = est_in + max_tokens
         deadline = self.clock() + budget_s
@@ -124,7 +141,7 @@ class Router:
                     if not ok:
                         attempts.append({"model": model, "outcome": "skipped", "why": why})
                         continue
-            reply = self._try(client, provider, model, prompt, max_tokens, temperature, deadline, tokens, attempts)
+            reply = self._try(client, provider, model, prompt, max_tokens, temperature, deadline, tokens, attempts, per_call_timeout)
             if reply:
                 self.provenance.record(stage, reply, attempts)
                 return reply
@@ -132,7 +149,7 @@ class Router:
                 raise PinnedModelUnavailable(attempts)
         raise AllModelsUnavailable(attempts)
 
-    def _try(self, client, provider, model, prompt, max_tokens, temperature, deadline, tokens, attempts):
+    def _try(self, client, provider, model, prompt, max_tokens, temperature, deadline, tokens, attempts, per_call_timeout=20.0):
         for attempt in (1, 2):
             remaining = deadline - self.clock()
             if remaining <= 1:
@@ -140,8 +157,9 @@ class Router:
                 return None
             self._reserve(provider, model, tokens)
             try:
-                reply = client.generate(model, prompt, max_tokens, temperature, timeout=min(60, max(5, remaining)))
+                reply = client.generate(model, prompt, max_tokens, temperature, timeout=min(per_call_timeout, max(5, remaining)))
                 attempts.append({"model": model, "outcome": "ok"})
+                self._learn(provider, model, reply)
                 return reply
             except RateLimited as e:
                 scope = e.scope

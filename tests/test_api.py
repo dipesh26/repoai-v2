@@ -10,6 +10,11 @@ try:
 except Exception:  # fastapi or httpx not installed
     HAVE = False
 
+from unittest import mock
+
+from repoai.ai.providers import Unavailable
+from repoai.ai.router import Router
+from repoai.ai.store import MemoryStore
 from tests.helpers import SHA, sample
 
 
@@ -52,6 +57,37 @@ class ApiTests(unittest.TestCase):
         self.assertIn("result", kinds)
         self.assertEqual(kinds[-1], "served")
         self.assertEqual(next(e for e in events if e["event"] == "result")["result"]["commit"], SHA)
+
+    def test_models_endpoint_without_keys(self):
+        old = {k: os.environ.pop(k, None) for k in ("GEMINI_API_KEY", "GROQ_API_KEY")}
+        try:
+            self.assertEqual(self.client.get("/api/models").json()["keys"], [])
+        finally:
+            for k, v in old.items():
+                if v is not None:
+                    os.environ[k] = v
+
+    def test_structure_is_delivered_even_when_the_ai_stage_fails(self):
+        class Down:
+            provider = "gemini"
+
+            def generate(self, *a, **k):
+                raise Unavailable("HTTP 503")
+
+        router = Router({"gemini": Down()}, {"summary": [("gemini", "M")], "overview": [("gemini", "M")]}, {}, MemoryStore(),
+                        sleep=lambda s: None)
+        with sample() as m, mock.patch.object(index, "make_router", return_value=router):
+            r = self.client.get("/api/analyze?repo=o/r")
+        kinds = [json.loads(line)["event"] for line in r.text.splitlines() if line.strip()]
+        self.assertIn("result", kinds)
+        self.assertIn("ai", kinds)
+        self.assertEqual(kinds[-2:], ["done", "served"])
+
+    def test_ai_can_be_switched_off(self):
+        with sample() as m, mock.patch.object(index, "make_router", side_effect=AssertionError("must not be called")):
+            r = self.client.get("/api/analyze?repo=o/r&ai=0")
+        kinds = [json.loads(line)["event"] for line in r.text.splitlines() if line.strip()]
+        self.assertNotIn("ai", kinds)
 
     def test_analyze_once(self):
         with sample() as m:

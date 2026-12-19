@@ -56,3 +56,15 @@ summary { cursor: pointer; }
 pre { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 12px; overflow-x: auto; white-space: pre-wrap; }
 @media (max-width: 720px) { .grid2 { grid-template-columns: 1fr; } .row { flex-direction: column; } }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+.check { display: flex; align-items: center; gap: 8px; color: var(--text); font-size: .95rem; margin-top: 12px; }
+.check input { width: 18px; height: 18px; accent-color: var(--accent); }
+h3 { font-size: 1rem; margin: 16px 0 6px; }
+.comps { display: grid; gap: 10px; margin: 12px 0; }
+.card { border: 1px solid var(--border); border-radius: 6px; padding: 12px 14px; }
+.card strong { display: block; margin-bottom: 2px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.chip { font-family: var(--mono); font-size: .8rem; border: 1px solid var(--border); border-radius: 999px; padding: 2px 10px; overflow-wrap: anywhere; }
+.role { color: var(--muted); font-size: .8rem; }
+td .desc { margin: 0 0 4px; font-family: var(--sans); }
+#prov td:first-child { font-family: var(--sans); }

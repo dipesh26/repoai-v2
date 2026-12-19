@@ -164,5 +164,27 @@ class RouterTests(unittest.TestCase):
         self.assertEqual(s["stages"]["summary"]["models"]["A"]["prompt_tokens"], 20)
 
 
+class LearnFromHeadersTests(unittest.TestCase):
+    def test_groq_headers_update_limits_and_park_an_exhausted_model(self):
+        clock = Clock()
+        client = Fake("groq")
+        orig = client.generate
+
+        def with_headers(model, prompt, max_tokens, temperature=0.2, timeout=60):
+            r = orig(model, prompt, max_tokens, temperature, timeout)
+            r.headers = {"x-ratelimit-limit-requests": "100", "x-ratelimit-limit-tokens": "8000",
+                         "x-ratelimit-remaining-requests": "0", "x-ratelimit-reset-requests": "14m24s"}
+            return r
+
+        client.generate = with_headers
+        limits = {("groq", "G"): {"rpm": 30, "tpm": 8000, "rpd": 1000}}
+        router = Router({"groq": client}, {"chat": [("groq", "G"), ("groq", "H")]}, limits, MemoryStore(clock), clock, clock.sleep)
+        self.assertEqual(router.call("chat", "hi", 50).model, "G")
+        self.assertEqual(router.limits[("groq", "G")]["rpd"], 100)
+        self.assertEqual(router.call("chat", "hi", 50).model, "H")        # G has no requests left, parked
+        clock.t += 900                                                      # 14m24s passed
+        self.assertEqual(router.call("chat", "hi", 50).model, "G")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -26,6 +26,8 @@
           <label for="key">Access key</label>
           <input id="key" type="password" autocomplete="off" placeholder="Needed while the site is in development">
         </div>
+        <label class="check"><input id="useai" type="checkbox" checked> Write descriptions with AI</label>
+        <p class="muted small" id="aidisclose">Descriptions are written by Google Gemini models from short excerpts of the repository's code (public repositories only), so those excerpts are sent to Google. The structure and the dependency map never use AI.</p>
         <p id="formerr" class="error" role="alert" hidden></p>
       </form>
     </section>
@@ -38,6 +40,8 @@
         <li data-stage="downloading">Downloading the archive</li>
         <li data-stage="reading">Reading source files</li>
         <li data-stage="linking">Linking imports</li>
+        <li data-stage="ai_files" data-ai="1">Describing key files</li>
+        <li data-stage="ai_overview" data-ai="1">Writing the overview</li>
       </ol>
       <p id="status" class="muted" aria-live="polite"></p>
     </section>
@@ -48,6 +52,13 @@
         <p id="commit" class="muted mono"></p>
         <dl id="stats" class="stats"></dl>
       </div>
+      <div class="panel" id="overview" hidden>
+        <h2>Overview</h2>
+        <p id="purpose"></p>
+        <div id="components" class="comps"></div>
+        <div id="starthere" hidden><h3>Start reading here</h3><ul id="startlist" class="plain"></ul></div>
+        <p id="aiwho" class="muted small"></p>
+      </div>
       <div class="panel" id="notesbox" hidden>
         <h2>Notes on this analysis</h2>
         <ul id="notes" class="plain"></ul>
@@ -55,7 +66,7 @@
       <div class="panel">
         <h2>Key files</h2>
         <p class="muted">Ranked from the code itself: project files, entry points and files many others import.</p>
-        <div class="scroll"><table id="keyfiles"><thead><tr><th>File</th><th>Why</th></tr></thead><tbody></tbody></table></div>
+        <div class="scroll"><table id="keyfiles"><thead><tr><th>File</th><th>Why it ranks</th><th>Description</th></tr></thead><tbody></tbody></table></div>
       </div>
       <div class="grid2">
         <div class="panel"><h2>External packages</h2><ul id="external" class="bars"></ul></div>
@@ -71,6 +82,12 @@
       <div class="panel">
         <h2>Timings</h2>
         <div class="scroll"><table id="timings"><tbody></tbody></table></div>
+        <details id="howbox" hidden>
+          <summary>How the AI parts were written</summary>
+          <p class="muted">Which model wrote each part, how many requests and tokens it used, and any fallbacks. Names and paths in the descriptions are checked against the code. The wording is written by an AI model and is not checked.</p>
+          <div class="scroll"><table id="prov"><thead><tr><th>Stage</th><th>Model</th><th>Requests</th><th>Tokens in/out</th><th>Seconds</th></tr></thead><tbody></tbody></table></div>
+          <ul id="provnotes" class="plain small"></ul>
+        </details>
         <details>
           <summary>Diagnostics</summary>
           <p class="muted">Whether progress arrived live or all at once, and how big the response was.</p>

@@ -73,7 +73,9 @@ class CatalogTests(unittest.TestCase):
         self.assertTrue(s.index("gemma-4-31b-it") > s.index("gemini-2.5-flash-lite"))   # Gemma after the Lite models
         self.assertEqual(s[-1], "openai/gpt-oss-20b")
         o = [m for _, m in chains["overview"]]
-        self.assertEqual(o[:2], ["gemini-3.6-flash", "gemini-2.5-flash"])
+        self.assertEqual(o[:2], ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"])
+        self.assertLess(o.index("gemini-3.1-flash-lite"), o.index("gemini-3.6-flash"))    # big models only as fallback
+        self.assertIn("gemini-3.6-flash", o)
         self.assertEqual([m for _, m in chains["chat"]][0], "openai/gpt-oss-120b")
         self.assertNotIn("gemini-3.8-flash", o)
 

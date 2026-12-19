@@ -1,6 +1,7 @@
 """Small shared state: marks, counters. Memory for one process, Upstash Redis when its settings exist."""
 import json
 import os
+import threading
 import time
 import urllib.request
 
@@ -9,7 +10,7 @@ from .providers import clean_key
 
 class MemoryStore:
     def __init__(self, clock=time.time):
-        self.clock, self.d = clock, {}
+        self.clock, self.d, self.lock = clock, {}, threading.Lock()
 
     def _alive(self, k):
         v = self.d.get(k)
@@ -28,10 +29,11 @@ class MemoryStore:
         self.d[k] = (value, self.clock() + ttl if ttl else None)
 
     def incr(self, k, by=1, ttl=None):
-        v = self._alive(k)
-        new = (int(v[0]) if v else 0) + by
-        self.d[k] = (str(new), v[1] if v else (self.clock() + ttl if ttl else None))
-        return new
+        with self.lock:
+            v = self._alive(k)
+            new = (int(v[0]) if v else 0) + by
+            self.d[k] = (str(new), v[1] if v else (self.clock() + ttl if ttl else None))
+            return new
 
 
 class UpstashStore:

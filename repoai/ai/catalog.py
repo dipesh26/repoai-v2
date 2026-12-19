@@ -14,7 +14,8 @@ GEMINI_LIMITS = {
 }
 GEMMA_PREFIX = "gemma-4-"
 GEMMA_LIMITS = {"rpm": 30, "tpm": 16_000, "rpd": 14_400}
-GROQ_LIMITS = {"rpm": 30, "tpm": 8_000, "rpd": 1_000}
+# On 17 Dec Groq reported 100 requests a day for gpt-oss-20b in a response header (1,000 on 14 Dec). The router now reads the real numbers from headers.
+GROQ_LIMITS = {"rpm": 30, "tpm": 8_000, "rpd": 100}
 
 # Models blocked on purpose, with the reason (decision 24).
 BLOCKED = {
