@@ -5,3 +5,5 @@ tools/
 .venv/
 __pycache__/
 *.md
+
+frontend/

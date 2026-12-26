@@ -1,0 +1,211 @@
+# RepoAI
+
+Analyze any public GitHub repository or local project folder in the browser to view an overview, dependency map, setup guide, tech debt list, source files, and chat.
+
+For developers: see [FRONTEND_GUIDE.md](FRONTEND_GUIDE.md) for internal architecture, data types, and backend hand-off details.
+
+## Features
+
+### Summary
+- Displays repository name, default branch, short commit SHA, and star count (for GitHub repos).
+- Generates an overview ("What it is") from the README and manifests using built-in deterministic rules or a user-supplied AI key.
+- Computes file count, main language, dependency count, tech debt count, a percentage language bar, top-level folder counts, "Start here" entry files, and top imported packages.
+
+### Code Map
+- Renders an interactive 2D force-directed graph (`react-force-graph-2d`) of up to 30 priority files using real parsed local imports (`parseResolvedImports`).
+- Supports file search, zoom in/out/fit controls, hover tooltips, and node click actions (`Explain`, `Audit`, `Chat`, `Open`).
+- Shows an on-screen notice when no resolvable local imports are detected in the scanned files.
+
+### README
+- Shows the repository's root `README.md` if present, or a short auto-generated fallback if missing.
+- Includes `Preview` (rendered Markdown with GitHub relative link/image resolution) and `Code` (raw Markdown) toggles, plus `Copy` and `Download`.
+
+### Setup
+- Generates a step-by-step setup checklist from `package.json`, lockfiles, `requirements.txt`, `pyproject.toml`, `go.mod`, `pom.xml`, `.nvmrc`, `.python-version`, `runtime.txt`, `.env.example`/`.env.sample`/`.env.template`, `Dockerfile`, `docker-compose.yml`, `Makefile`, `prisma/schema.prisma`, `alembic.ini`, and README sections.
+- Includes a Windows / Mac & Linux command toggle, copyable command boxes, persisted step checkboxes (`localStorage`), and a full dependencies table.
+
+### Tech Debt
+- Runs client-side checks: secret-looking literals, broken relative/`@/` imports, circular imports, unused `package.json` dependencies (when all source files are scanned), missing lockfile, oversized source files (>100 KB), `TODO`/`FIXME`/`HACK`/`debugger`/`console.log` leftovers, missing test files, and `tsconfig.json` `"strict": false`.
+- Filters findings by `all`, `critical`, `warning`, and `info`, lets you mark items resolved, and opens affected files at the reported line in the `Files` tab.
+- Note: Content-based checks label how many scanned files were inspected, and unused-dependency checks are skipped on partial scans.
+
+### Files
+- Displays a searchable folder tree (up to 500 indexed files, with a truncation/cap notice when `totalFiles > 500` or the GitHub tree is truncated).
+- Previews file contents with line numbers, line-wrap toggle, line highlighting, `Copy`, and `Ask AI`.
+- Fetches GitHub file contents on demand from `raw.githubusercontent.com` with per-segment URI encoding.
+
+### Chat
+- Streams answers in a split-pane chat with `Copy`, `Regenerate`, `Stop`, quick-start prompts, and `@` file attachment autocomplete (supporting `[id]`, `(group)`, `+`, and spaces).
+- Uses either `RepoAI AI` (default, with automatic local fallback when no backend is connected) or `Use your own key (optional)` (OpenAI, Google Gemini, Groq).
+- When own-key mode fails, provider errors are shown inline with a `"Switch to RepoAI AI"` button instead of falling back silently.
+- Note: The "Thought process" panel shows fixed template steps rather than real model reasoning. External AI calls do not currently send prior chat history or full file contents.
+
+### Accounts and History
+- Supports Guest sessions (`sessionStorage`, merged into the account on sign-in) and signed-in accounts via Supabase Auth (Email/Password with Forgot Password reset, Google OAuth, GitHub OAuth) with cross-browser workspace sync.
+- Sidebar groups workspaces into `Pinned` and `Recents` (capped at 15 sessions, preserving pinned) with search, pin/unpin, and cross-device delete tombstones.
+- Logging out revokes the Supabase session (`POST /auth/v1/logout`) and clears local auth tokens.
+
+### Settings
+- Switches between `RepoAI AI` (default) and `Use your own key (optional)` (`OpenAI`, `Google Gemini`, `Groq`) with masked saved key, `"Remember on this device"` storage toggle (`sessionStorage` by default, `localStorage` when checked), automatic chat model selection on `Test key`, `Save` gated on a passing `Test key` (`"Key works"`), and `Delete key` confirmation popup.
+
+### Command Palette
+- Opened with `Ctrl+K` / `Cmd+K` or header buttons to jump between Artifact tabs, the first 12 files, recent workspaces, sample repositories, themes, and AI settings.
+
+### Themes
+- Supports `System`, `Light`, and `Dark` themes, saved in `localStorage`.
+
+### Not Finished Yet
+- **No backend server**: All GitHub fetching, code analysis, and AI requests run directly in the browser (`RepoAI AI` uses the automatic `Basic mode` local fallback until a backend is connected).
+- **Private GitHub repositories**: Not supported; only public repositories and local folders work.
+
+## How It Works
+
+1. Paste a public GitHub repository URL, click one of the `Try:` sample buttons, or upload a local folder.
+2. If analysis takes longer than 400 ms, a compact progress modal displays the real current step, live file counts, and elapsed time (with `Cancel` to abort in-flight requests, or `Retry`/`Close` on errors).
+3. For GitHub URLs, the browser fetches repository metadata, default branch commit SHA, and the recursive file tree from the GitHub REST API, then downloads `README.md`, root config/manifest files, and up to 10 top source files from `raw.githubusercontent.com`.
+4. For local folders, the browser reads files directly using the browser `File` API without uploading them to any server.
+5. Browser code computes language shares, folder counts, dependencies, setup steps, tech debt findings, and the 30-node Code Map, then opens the Workspace and records the completed step timings under `"Analysed in X.X s"` in the chat panel.
+6. **Where AI is used**: Only when an external API key (OpenAI, Gemini, or Groq) is configured in Settings, for generating the `Summary` tab's overview/folder descriptions and answering `Chat` messages.
+7. **Where AI is not used**: File indexing, language breakdown, dependency parsing, setup guide extraction, tech debt checks, Code Map layout, and `RepoAI AI` fallback mode all run deterministically in TypeScript.
+
+## Tech Stack
+
+- **Framework**: React 18, TypeScript 5.8, Vite 7 (`@vitejs/plugin-react-swc`)
+- **Routing**: `react-router-dom` 6
+- **Styling & UI**: Tailwind CSS 3, Radix UI, `lucide-react`, `framer-motion`, `cmdk`, `react-resizable-panels`, `sonner`
+- **Visualization**: `react-force-graph-2d`
+- **Auth & Database**: Supabase Auth and Postgres REST API (called via browser `fetch`)
+- **Hosting**: Static SPA deployment (configured for Vercel in `vercel.json`)
+
+## Getting Started
+
+### Prerequisites
+- Node.js (v18+ recommended; built and verified with Node v26.14.0)
+- npm (or Bun)
+
+### 1. Clone and Install
+
+Windows PowerShell:
+```powershell
+git clone <your-repo-url>
+cd RepoAI
+npm install
+```
+
+Mac / Linux:
+```bash
+git clone <your-repo-url>
+cd RepoAI
+npm install
+```
+
+### 2. Environment Variables
+
+Copy `.env.example` to `.env` and fill in your Supabase project values (leave them empty if you only want local-only guest/browser fallback mode):
+
+Windows PowerShell:
+```powershell
+Copy-Item .env.example .env
+```
+
+Mac / Linux:
+```bash
+cp .env.example .env
+```
+
+`.env.example`:
+```env
+VITE_SUPABASE_URL=
+VITE_SUPABASE_ANON_KEY=
+VITE_API_BASE_URL=
+```
+
+### 3. Run and Build
+
+Windows PowerShell and Mac / Linux:
+```bash
+npm run dev      # Starts dev server on http://localhost:8080
+npm run build    # Creates production bundle in dist/
+npm run preview  # Previews production bundle locally
+npm run lint     # Runs ESLint
+```
+
+### What a Good Result Looks Like
+- `npm run dev` serves the landing page at `http://localhost:8080`.
+- Pasting `https://github.com/facebook/react` (or clicking a `Try:` pill) opens the split-pane Workspace with all 6 artifact tabs (`Summary`, `Code Map`, `README`, `Setup`, `Tech Debt`, `Files`) and the `Chat` panel.
+- `npm run build` completes with exit code 0 and outputs `dist/`.
+
+## Supabase Setup
+
+1. Open your Supabase project's **SQL Editor** and run:
+   - `supabase/workspace_sessions.sql` — creates `public.workspace_sessions` with Row-Level Security so users can only access their own sessions.
+   - `supabase/delete_user.sql` — creates the `public.delete_user()` RPC so authenticated users can permanently delete their account.
+2. In **Authentication -> Providers**, enable:
+   - **Email** (for email/password sign-up and sign-in)
+   - **Google** (optional, for Google OAuth)
+   - **GitHub** (optional, for GitHub OAuth)
+3. In **Authentication -> URL Configuration**, add your app URLs to **Redirect URLs**:
+   - `http://localhost:8080`
+   - Your deployed production URL (for example, `https://your-app.vercel.app`)
+
+## Using AI
+
+1. Open **AI Engine Settings** from the Workspace top bar or Command Palette (`Ctrl+K` / `Cmd+K`).
+2. Choose either:
+   - **RepoAI AI** (default): Uses the server AI when connected, or automatic local fallback in the browser. No API key needed.
+   - **Use your own key (optional)**: Choose **OpenAI**, **Google Gemini**, or **Groq**, paste your own API key, optionally check **Remember on this device**, click **Test key** (or press `Enter`) until `"Key works"` appears, then click **Save** (`Save` stays disabled until the key passes **Test key** for that provider, and the app automatically selects a suitable chat model from the provider's model list).
+3. Your API key is stored in `sessionStorage` by default (or `localStorage` if **Remember on this device** is checked), is never saved to Supabase, and is cleared only on **Delete key** or **Delete account** (it is kept on logout).
+4. When using your own key (`USE_BACKEND_AI_PROXY = false` in `src/config.ts`), requests go directly from your browser to that provider's API using request headers (`Authorization` or `x-goog-api-key`, never in URLs). The app sends repository metadata, sample file paths, dependency names, an excerpt of `README.md` (for Summary), and your chat prompt (with any `@` attached file path).
+
+## Limits
+
+- **Indexed files**: Capped at 500 files per repository (excluding `node_modules/` and `.git/` for local folders, and `node_modules/` for GitHub).
+- **GitHub API rate limit**: Unauthenticated GitHub REST requests are limited to 60 requests per hour per IP (each repo analysis uses 3 REST API calls plus raw file downloads).
+- **GitHub source scan**: Only root `README.md`, 15 root manifest/config files, and up to 10 source files under 80 KB are downloaded during initial analysis.
+- **Local folder file reading**: Only text/config files under 100 KB (excluding `.env`) have their contents read into memory.
+- **Saved workspaces**: Up to 15 sessions are persisted; synced sessions trim `files` to 150 entries without file contents.
+- **Repo sizes tested**: Not formally benchmarked yet.
+
+## Privacy
+
+- **Uploaded local folders**: Processed 100% in the browser via the File API; source files are not uploaded to a RepoAI backend.
+- **Browser storage**: Theme, AI provider settings/API keys, auth tokens, fallback local accounts, and cached workspace sessions are stored in `localStorage` (or `sessionStorage` for guest sessions).
+- **Supabase storage**: When signed in, your email, name/avatar metadata, and up to 15 trimmed workspace sessions (repo metadata, up to 150 file paths without file contents, and chat messages) are stored in Supabase.
+- **Log out**: Clears the active user and Supabase tokens from `localStorage` in the current browser. It does not delete your Supabase account or saved sessions.
+- **Delete account**: Calls `public.delete_user()` in Supabase to delete your user record (cascading to `workspace_sessions`) and removes your local session and account data from `localStorage`.
+
+## Project Structure
+
+- `index.html` — HTML entry point
+- `vite.config.ts` — Vite dev/build configuration
+- `vercel.json` — SPA rewrite configuration for Vercel
+- `supabase/workspace_sessions.sql` — Supabase table and RLS policies for session sync
+- `supabase/delete_user.sql` — Supabase RPC function for self-service account deletion
+- `src/pages/Index.tsx` — Landing and workspace view controller
+- `src/hooks/useAuth.ts` — Supabase HTTP auth and local fallback auth state
+- `src/hooks/useWorkspaceStore.ts` — Workspace session state and Supabase sync
+- `src/hooks/useTheme.ts` — System/Light/Dark theme hook
+- `src/lib/repoAnalyzer.ts` — GitHub and local folder analysis, setup, tech debt, and graph builder
+- `src/lib/aiClient.ts` — Built-in synthesizer and BYOK OpenAI/Gemini/Groq client
+- `src/lib/workspaceSync.ts` — Supabase REST client for `workspace_sessions`
+- `src/components/AIConfigContainer.tsx` — URL input, folder upload, and sample repo buttons
+- `src/components/DependencyGraph.tsx` — 2D interactive Code Map component
+- `src/components/workspace/` — Workspace layout, chat, 6-tab artifact pane, command palette, settings, and Markdown renderer
+
+## Roadmap
+
+| Feature | Current State | Planned Backend Status |
+|---|---|---|
+| GitHub Repo Indexing | Browser GitHub REST + raw fetch | Move to backend proxy/worker with token support and private repo access |
+| Code Map | Heuristic 26-node folder graph in browser | Move to backend AST/import graph builder |
+| Tech Debt Scan | 9 checks on top 10 files + manifests | Move to backend full-repo static analysis |
+| AI Summary & Chat | Browser BYOK or local template fallback | Move to backend AI endpoint with full file context and conversation history |
+| Auth & Session Sync | Supabase Auth + `workspace_sessions` table | Connected to Supabase |
+
+## Author
+
+Dipesh Mahajan — M.Tech Project.
+
+## Credits
+
+Built with React, TypeScript, Vite, Tailwind CSS, Radix UI, Lucide Icons, Framer Motion, cmdk, react-force-graph-2d, react-resizable-panels, Sonner, and Supabase.

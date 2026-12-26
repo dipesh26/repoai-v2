@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem("repoai-theme") || "system";
+          var isDark =
+            t === "dark" ||
+            (t === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+          if (isDark) document.documentElement.classList.add("dark");
+        } catch (e) {}
+      })();
+    </script>
+    <!-- TODO: Set the document title to the name of your application -->
+    <title>RepoAi</title>
+    <meta name="description"/>
+    <meta name="RepoAi" content="RepoAi" />
+
+    <!-- TODO: Update og:title to match your application name -->
+    <meta property="og:title" content="RepoAi" />
+    <meta property="og:description" content="RepoAi Project" />
+    <meta property="og:type" content="website" />
+    <!-- <meta property="og:image" content="https://lovable.dev/opengraph-image-p98pqg.png" /> -->
+
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:site" content="@RepoAi" />
+    <meta name="twitter:image" content="https://RepoAi" />
+  </head>
+
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
