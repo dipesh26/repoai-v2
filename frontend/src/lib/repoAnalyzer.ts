@@ -1,6 +1,19 @@
 import type { OnProgressCallback, ProgressError, ProgressEvent } from "@/services/types";
 import { createProgressReporter } from "@/services/progress";
-import { getAISettings } from "@/lib/aiClient";
+import {
+  BACKEND_STAGE_LABELS,
+  createBackendProgressMapper,
+  mapBackendRateLimitError,
+  mapBackendStreamError,
+  type BackendRateLimitBody,
+} from "@/services/backendProgressMapper";
+import {
+  getAISettings,
+  getAnalyzeRequestOptions,
+  getApiBaseUrl,
+  type RepoSummaryInsights,
+} from "@/lib/aiClient";
+import { getValidSupabaseToken } from "@/hooks/useAuth";
 
 export interface RepoFile {
   path: string;
@@ -129,6 +142,27 @@ export interface MainPackageItem {
   manifest: string;
 }
 
+export interface RepoAnalysisInfo {
+  schema?: number | string;
+  partial?: boolean;
+  notes?: string[];
+  unsupportedLanguages?: Record<string, number>;
+  filesRead?: number;
+  filesTotal?: number;
+  parsers?: Record<string, unknown>;
+  timings?: Record<string, number>;
+}
+
+export interface RepoInsightsData extends RepoSummaryInsights {
+  purpose?: string;
+  components?: Array<{ name: string; description: string; paths: string[] }>;
+  startHere?: Array<{ path: string; reason: string }>;
+  fileDescriptions?: Record<string, unknown>;
+  checked?: Record<string, unknown>;
+  provenance?: unknown;
+  errors?: unknown;
+}
+
 export interface AnalyzedRepo {
   id: string;
   name: string;
@@ -170,6 +204,10 @@ export interface AnalyzedRepo {
   analyzedAt: string;
   analysisSteps?: ProgressEvent[];
   analysisDurationMs?: number;
+  rawFiles?: Record<string, string>;
+  analysis?: RepoAnalysisInfo;
+  insights?: RepoInsightsData;
+  insightsError?: string;
 }
 
 export const SAMPLE_REPOS = [
@@ -1509,34 +1547,66 @@ export class AnalysisStageError extends Error {
   }
 }
 
-function formatGitHubRateLimitError(res: Response): ProgressError {
-  const resetHeader = res.headers.get("x-ratelimit-reset");
-  if (resetHeader && /^\d+$/.test(resetHeader.trim())) {
-    const resetAtMs = Number(resetHeader.trim()) * 1000;
-    const resetDate = new Date(resetAtMs);
-    const timeStr = resetDate.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-    return {
-      title: "GitHub limit reached",
-      reason: `Try again at ${timeStr}.`,
-      whatToDo: "Or upload a local folder instead.",
-      httpStatus: res.status,
-      rawMessage: `HTTP ${res.status} (x-ratelimit-reset=${resetHeader.trim()})`,
-      resetAtMs,
-    };
+function hydrateRepoFromRawFiles(repo: AnalyzedRepo): AnalyzedRepo {
+  const rawFiles = repo.rawFiles || {};
+  const manifests: Record<string, string> = {};
+  let readmeText: string | undefined = repo.artifacts?.readme || undefined;
+
+  for (const [path, content] of Object.entries(rawFiles)) {
+    const lower = path.toLowerCase();
+    if (!readmeText && lower === "readme.md") {
+      readmeText = content;
+    }
+    manifests[path] = content;
   }
+
+  const { dependencies, packageJson } = parseManifestDependencies(manifests);
+  const setupInfo = extractSetupInfo(
+    repo.files,
+    dependencies,
+    manifests,
+    rawFiles,
+    repo.mainLanguage || repo.language || "Unknown",
+    packageJson,
+    readmeText
+  );
+  const computedArtifacts = generateArtifacts(
+    repo.name,
+    repo.fullName,
+    repo.description || "",
+    repo.mainLanguage || repo.language || "Unknown",
+    repo.files,
+    dependencies,
+    repo.techDebtItems || [],
+    packageJson,
+    readmeText
+  );
+
   return {
-    title: "GitHub limit reached",
-    reason: "GitHub API rate limit reached.",
-    whatToDo: "Wait a few minutes and retry, or upload a local folder.",
-    httpStatus: res.status,
-    rawMessage: `HTTP ${res.status} (no x-ratelimit-reset header)`,
+    ...repo,
+    dependencies,
+    packageJson,
+    setupInfo,
+    artifacts: {
+      summarize: computedArtifacts.summarize,
+      readme: repo.artifacts?.readme || computedArtifacts.readme,
+      setup: computedArtifacts.setup,
+      techdebt: repo.artifacts?.techdebt || computedArtifacts.techdebt,
+    },
   };
+}
+
+export interface AnalyzeGitHubRepoOptions {
+  onRepoReady?: (repo: AnalyzedRepo) => void;
+  onInsights?: (insights: RepoInsightsData) => void;
+  onInsightsError?: (message: string) => void;
 }
 
 export async function analyzeGitHubRepo(
   url: string,
   signal?: AbortSignal,
-  onProgress?: OnProgressCallback
+  onProgress?: OnProgressCallback,
+  options?: AnalyzeGitHubRepoOptions
 ): Promise<AnalyzedRepo> {
   const reporter = createProgressReporter(onProgress);
 
@@ -1552,28 +1622,63 @@ export async function analyzeGitHubRepo(
 
   const parsed = parseGitHubUrl(url);
   if (!parsed) {
-    failStage("repo_info", "Reading repository info", {
+    failStage("resolving_commit", "Pinning the commit", {
       title: "That link is not a GitHub repository.",
       reason: "Enter a public GitHub URL like https://github.com/facebook/react.",
       whatToDo: "",
       rawMessage: `Invalid URL: ${url}`,
     });
   }
-  const { owner, repo } = parsed;
+
+  const apiBaseUrl = getApiBaseUrl();
+  if (!apiBaseUrl) {
+    failStage("resolving_commit", "Pinning the commit", {
+      title: "Backend not configured",
+      reason: "VITE_API_BASE_URL is not set.",
+      whatToDo: "Set VITE_API_BASE_URL in your environment and retry.",
+      rawMessage: "Missing VITE_API_BASE_URL",
+    });
+  }
+
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+  };
+
+  if (import.meta.env.DEV) {
+    const devAccessKey = (import.meta.env.VITE_DEV_ACCESS_KEY as string | undefined)?.trim();
+    if (devAccessKey) {
+      headers["x-access-key"] = devAccessKey;
+    }
+  }
+
+  const supabaseToken = await getValidSupabaseToken().catch(() => null);
+  if (supabaseToken) {
+    headers.Authorization = `Bearer ${supabaseToken}`;
+  }
+
+  const reqOptions = getAnalyzeRequestOptions();
 
   reporter.report({
-    stage: "repo_info",
+    stage: "resolving_commit",
     status: "running",
-    label: "Reading repository info",
-    detail: `${owner}/${repo}`,
+    label: BACKEND_STAGE_LABELS.resolving_commit,
+    detail: `${parsed.owner}/${parsed.repo}`,
   });
 
-  let repoRes: Response;
+  let response: Response;
   try {
-    repoRes = await fetch(`https://api.github.com/repos/${owner}/${repo}`, { signal });
+    response = await fetch(`${apiBaseUrl}/api/repos/analyze`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        url: url.trim(),
+        ai: reqOptions.ai,
+      }),
+      signal,
+    });
   } catch (err) {
     if (err instanceof DOMException && err.name === "AbortError") throw err;
-    failStage("repo_info", "Reading repository info", {
+    failStage("resolving_commit", BACKEND_STAGE_LABELS.resolving_commit, {
       title: "No connection",
       reason: "Check your internet and try again.",
       whatToDo: "",
@@ -1581,435 +1686,149 @@ export async function analyzeGitHubRepo(
     });
   }
 
-  if (!repoRes.ok) {
-    if (repoRes.status === 404) {
-      failStage("repo_info", "Reading repository info", {
-        title: "Repository not found",
-        reason: "Check the link, and use a public repository.",
-        whatToDo: "",
-        httpStatus: 404,
-        rawMessage: `GET /repos/${owner}/${repo} returned 404`,
-      });
-    }
-    if (repoRes.status === 403 || repoRes.status === 429) {
-      failStage("repo_info", "Reading repository info", formatGitHubRateLimitError(repoRes));
-    }
-    failStage("repo_info", "Reading repository info", {
-      title: "Analysis failed",
-      reason: `GitHub API returned HTTP ${repoRes.status}.`,
-      whatToDo: "Retry in a moment.",
-      httpStatus: repoRes.status,
-      rawMessage: `GET /repos/${owner}/${repo} returned ${repoRes.status}`,
-    });
-  }
-
-  const repoData = await repoRes.json();
-  const defaultBranch: string = repoData.default_branch || "main";
-  reporter.report({
-    stage: "repo_info",
-    status: "done",
-    label: "Reading repository info",
-    detail: `${owner}/${repo}, ${defaultBranch}`,
-  });
-
-  // Resolve pinned commit SHA
-  reporter.report({
-    stage: "pin_commit",
-    status: "running",
-    label: "Pinning the commit",
-    detail: defaultBranch,
-  });
-
-  let commitSha: string | undefined;
-  try {
-    const commitRes = await fetch(
-      `https://api.github.com/repos/${owner}/${repo}/commits/${encodeURIComponent(defaultBranch)}`,
-      { signal }
-    );
-    if (commitRes.ok) {
-      const commitJson = await commitRes.json();
-      commitSha = commitJson.sha;
-    }
-  } catch (err) {
-    if (err instanceof DOMException && err.name === "AbortError") throw err;
-    if (err instanceof AnalysisStageError) throw err;
-  }
-
-  if (commitSha) {
-    reporter.report({
-      stage: "pin_commit",
-      status: "done",
-      label: "Pinning the commit",
-      detail: commitSha.slice(0, 7),
-    });
-  } else {
-    reporter.report({
-      stage: "pin_commit",
-      status: "skipped",
-      label: "Pinning the commit",
-      detail: "Commit SHA unavailable, using branch head",
-    });
-  }
-
-  const refForTree = commitSha || defaultBranch;
-  reporter.report({
-    stage: "file_tree",
-    status: "running",
-    label: "Reading the file list",
-  });
-
-  let treeRes: Response;
-  try {
-    treeRes = await fetch(
-      `https://api.github.com/repos/${owner}/${repo}/git/trees/${encodeURIComponent(refForTree)}?recursive=1`,
-      { signal }
-    );
-  } catch (err) {
-    if (err instanceof DOMException && err.name === "AbortError") throw err;
-    failStage("file_tree", "Reading the file list", {
-      title: "No connection",
-      reason: "Check your internet and try again.",
-      whatToDo: "",
-      rawMessage: err instanceof Error ? err.message : "Network request failed",
-    });
-  }
-
-  if (!treeRes.ok) {
-    if (treeRes.status === 409 || treeRes.status === 404) {
-      failStage("file_tree", "Reading the file list", {
-        title: "Nothing to analyse",
-        reason: "This repository has no files.",
-        whatToDo: "",
-        httpStatus: treeRes.status,
-        rawMessage: `Tree request returned ${treeRes.status}`,
-      });
-    }
-    if (treeRes.status === 403 || treeRes.status === 429) {
-      failStage("file_tree", "Reading the file list", formatGitHubRateLimitError(treeRes));
-    }
-    failStage("file_tree", "Reading the file list", {
-      title: "Analysis failed",
-      reason: `Could not fetch file tree (HTTP ${treeRes.status}).`,
-      whatToDo: "Retry in a moment.",
-      httpStatus: treeRes.status,
-      rawMessage: `GET /git/trees/${refForTree} returned ${treeRes.status}`,
-    });
-  }
-  const treeJson = await treeRes.json();
-  if (!commitSha && typeof treeJson.sha === "string") {
-    commitSha = treeJson.sha;
-  }
-
-  const rawTree = Array.isArray(treeJson.tree) ? treeJson.tree : [];
-  const treeTruncated = Boolean(treeJson.truncated);
-  const allBlobs: RepoFile[] = rawTree
-    .filter((item: { type: string; path: string }) => item.type === "blob" && !item.path.includes("node_modules/"))
-    .map((item: { path: string; size?: number }) => ({
-      path: item.path,
-      name: item.path.split("/").pop() || item.path,
-      size: item.size || 0,
-      type: "blob" as const,
-      language: inferDisplayLanguage(item.path),
-    }));
-
-  if (allBlobs.length === 0) {
-    failStage("file_tree", "Reading the file list", {
-      title: "Nothing to analyse",
-      reason: "This repository has no files.",
-      whatToDo: "",
-      rawMessage: "Tree has 0 files",
-    });
-  }
-
-  const treeNote = treeTruncated
-    ? " (tree truncated)"
-    : allBlobs.length > 500
-    ? " (capped at 500)"
-    : "";
-  reporter.report({
-    stage: "file_tree",
-    status: "done",
-    label: "Reading the file list",
-    detail: `${allBlobs.length.toLocaleString()} files found${treeNote}`,
-  });
-
-  const files = allBlobs.slice(0, 500);
-  const { breakdown: languageBreakdown, mainLanguage } = computeLanguageBreakdown(allBlobs);
-  const { topFolders, extraFolderCount } = computeTopFolders(allBlobs);
-
-  const languages: Record<string, number> = {};
-  allBlobs.forEach((f) => {
-    const lang = f.language || "Other";
-    languages[lang] = (languages[lang] || 0) + 1;
-  });
-
-  // Fetch README + available manifests + runtime/env/docker/makefile in parallel at pinned commit
-  const ref = commitSha || defaultBranch;
-  const manifestPaths = [
-    "package.json",
-    "requirements.txt",
-    "pyproject.toml",
-    "go.mod",
-    "pom.xml",
-    ".nvmrc",
-    ".node-version",
-    ".python-version",
-    "runtime.txt",
-    ".env.example",
-    ".env.sample",
-    ".env.template",
-    "Dockerfile",
-    "Makefile",
-    "tsconfig.json",
-  ];
-  const existingManifests = manifestPaths.filter((p) => allBlobs.some((f) => f.path === p));
-  const readmeEntry = allBlobs.find((f) => f.path.toLowerCase() === "readme.md");
-
-  const fetchRaw = async (path: string): Promise<string | null> => {
+  if (!response.ok) {
+    let bodyJson: Record<string, unknown> | null = null;
     try {
-      const res = await fetch(
-        `https://raw.githubusercontent.com/${owner}/${repo}/${ref}/${encodeGitHubPath(path)}`,
-        { signal }
-      );
-      return res.ok ? await res.text() : null;
-    } catch (err) {
-      if (err instanceof DOMException && err.name === "AbortError") throw err;
-      return null;
+      bodyJson = (await response.json()) as Record<string, unknown>;
+    } catch {
+      bodyJson = null;
+    }
+
+    if (response.status === 429 && bodyJson && (bodyJson.error === "busy" || bodyJson.error === "limit")) {
+      const rateEv = mapBackendRateLimitError(bodyJson as unknown as BackendRateLimitBody);
+      failStage(rateEv.stage, rateEv.label, rateEv.error!);
+    }
+
+    const errCode = typeof bodyJson?.error === "string" ? bodyJson.error : undefined;
+    const errMsg = typeof bodyJson?.message === "string" ? bodyJson.message : undefined;
+
+    if (response.status === 400 || errCode === "bad_url") {
+      failStage("resolving_commit", BACKEND_STAGE_LABELS.resolving_commit, {
+        title: "That link is not a GitHub repository.",
+        reason: errMsg || "Enter a public GitHub URL like https://github.com/facebook/react.",
+        whatToDo: "",
+        httpStatus: response.status,
+        rawMessage: errMsg || `HTTP ${response.status}`,
+      });
+    }
+
+    if (response.status === 401 || errCode === "bad_key") {
+      failStage("resolving_commit", BACKEND_STAGE_LABELS.resolving_commit, {
+        title: "Access denied",
+        reason: errMsg || "Invalid or missing backend access key.",
+        whatToDo: "Check your configuration and retry.",
+        httpStatus: 401,
+        rawMessage: errMsg || "HTTP 401",
+      });
+    }
+
+    failStage("resolving_commit", BACKEND_STAGE_LABELS.resolving_commit, {
+      title: "Analysis failed",
+      reason: errMsg || `Backend returned HTTP ${response.status}.`,
+      whatToDo: "Retry in a moment.",
+      httpStatus: response.status,
+      rawMessage: errMsg || `HTTP ${response.status}`,
+    });
+  }
+
+  if (!response.body) {
+    failStage("resolving_commit", BACKEND_STAGE_LABELS.resolving_commit, {
+      title: "Analysis failed",
+      reason: "Backend returned an empty response stream.",
+      whatToDo: "Retry in a moment.",
+      rawMessage: "Empty response body",
+    });
+  }
+
+  const mapper = createBackendProgressMapper((ev) => {
+    reporter.report(ev);
+  });
+
+  let hydratedRepo: AnalyzedRepo | null = null;
+  let receivedInsights = false;
+  let receivedInsightsError = false;
+  let streamError: { code?: string; message?: string } | null = null;
+
+  const handlePayload = (msg: import("@/services/backendProgressMapper").BackendStreamMessage) => {
+    if (msg.event === "repo" && msg.repo && typeof msg.repo === "object") {
+      const baseRepo = hydrateRepoFromRawFiles(msg.repo as AnalyzedRepo);
+      hydratedRepo = {
+        ...baseRepo,
+        analysisSteps: reporter.getSnapshot(),
+        analysisDurationMs: reporter.getTotalDurationMs(),
+      };
+      options?.onRepoReady?.(hydratedRepo);
+    } else if (msg.event === "insights" && msg.insights && typeof msg.insights === "object") {
+      receivedInsights = true;
+      const ins = msg.insights as RepoInsightsData;
+      if (hydratedRepo) {
+        hydratedRepo = { ...hydratedRepo, insights: ins, insightsError: undefined };
+      }
+      options?.onInsights?.(ins);
+    } else if (msg.event === "insights_error") {
+      receivedInsightsError = true;
+      const errText = "AI overview unavailable";
+      if (hydratedRepo) {
+        hydratedRepo = { ...hydratedRepo, insightsError: errText };
+      }
+      options?.onInsightsError?.(errText);
+    } else if (msg.event === "error") {
+      streamError = { code: msg.code, message: msg.message };
     }
   };
 
-  const projectTargets = [
-    ...(readmeEntry ? [{ kind: "readme" as const, path: readmeEntry.path }] : []),
-    ...existingManifests.map((p) => ({ kind: "manifest" as const, path: p })),
-  ];
-
-  let readmeText: string | null = null;
-  const manifests: Record<string, string> = {};
-
-  if (projectTargets.length === 0) {
-    reporter.report({
-      stage: "project_files",
-      status: "skipped",
-      label: "Reading project files",
-      detail: "No README or manifest found",
-    });
-  } else {
-    let projectDone = 0;
-    const projectTotal = projectTargets.length;
-    reporter.report({
-      stage: "project_files",
-      status: "running",
-      label: "Reading project files",
-      done: 0,
-      total: projectTotal,
-      detail: `0 of ${projectTotal}`,
-    });
-
-    await Promise.all(
-      projectTargets.map(async (target) => {
-        const text = await fetchRaw(target.path);
-        if (target.kind === "readme") {
-          readmeText = text;
-        } else if (text) {
-          manifests[target.path] = text;
-        }
-        projectDone += 1;
-        reporter.report({
-          stage: "project_files",
-          status: "running",
-          label: "Reading project files",
-          done: projectDone,
-          total: projectTotal,
-          detail: `${projectDone} of ${projectTotal}`,
-        });
-      })
-    );
-
-    reporter.report({
-      stage: "project_files",
-      status: "done",
-      label: "Reading project files",
-      done: projectTotal,
-      total: projectTotal,
-      detail: `${projectTotal} of ${projectTotal}`,
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      const chunk = decoder.decode(value, { stream: true });
+      mapper.feedNdjsonChunk(chunk, handlePayload);
+      if (streamError) break;
+    }
+    const trailing = decoder.decode();
+    if (trailing) {
+      mapper.feedNdjsonChunk(trailing, handlePayload);
+    }
+    mapper.flush(handlePayload);
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") {
+      await reader.cancel().catch(() => undefined);
+      throw err;
+    }
+    failStage("network", "Reading analysis stream", {
+      title: "Connection interrupted",
+      reason: "The analysis stream disconnected before finishing.",
+      whatToDo: "Check your connection and retry.",
+      rawMessage: err instanceof Error ? err.message : "Stream read failed",
     });
   }
 
-  const { dependencies, packageJson } = parseManifestDependencies(manifests);
+  if (streamError) {
+    const errInfo = streamError as { code?: string; message?: string };
+    const mapped = mapBackendStreamError(errInfo.code, errInfo.message);
+    failStage("backend_error", "Analysis failed", mapped);
+  }
 
-  // Fetch top source files (up to 10) for real import ranking
-  const topSourcePaths = allBlobs
-    .filter((f) => inferSourceLanguage(f.path) !== null && f.size < 80000)
-    .sort((a, b) => {
-      const rank = (p: string) =>
-        (p.includes("App.") || p.includes("main.") || p.includes("index.") ? 10 : 0) +
-        (p.startsWith("src/") ? 5 : 0);
-      return rank(b.path) - rank(a.path);
-    })
-    .slice(0, 10)
-    .map((f) => f.path);
-
-  const fileContents: Record<string, string> = {};
-  if (topSourcePaths.length === 0) {
-    reporter.report({
-      stage: "source_files",
-      status: "skipped",
-      label: "Reading source files",
-      detail: "No source files under 80 KB",
-    });
-  } else {
-    let sourceDone = 0;
-    const sourceTotal = topSourcePaths.length;
-    reporter.report({
-      stage: "source_files",
-      status: "running",
-      label: "Reading source files",
-      done: 0,
-      total: sourceTotal,
-      detail: `0 of ${sourceTotal}`,
-    });
-
-    await Promise.all(
-      topSourcePaths.map(async (p) => {
-        const text = await fetchRaw(p);
-        if (text) {
-          fileContents[p] = text;
-          const fileObj = files.find((f) => f.path === p);
-          if (fileObj) fileObj.content = text;
-        }
-        sourceDone += 1;
-        reporter.report({
-          stage: "source_files",
-          status: "running",
-          label: "Reading source files",
-          done: sourceDone,
-          total: sourceTotal,
-          detail: `${sourceDone} of ${sourceTotal}`,
-        });
-      })
-    );
-
-    reporter.report({
-      stage: "source_files",
-      status: "done",
-      label: "Reading source files",
-      done: sourceTotal,
-      total: sourceTotal,
-      detail: `${sourceTotal} of ${sourceTotal}`,
+  if (!hydratedRepo) {
+    failStage("backend_error", "Analysis failed", {
+      title: "Analysis failed",
+      reason: "The server finished without returning repository data.",
+      whatToDo: "Retry in a moment.",
+      rawMessage: "Missing repo event in NDJSON stream",
     });
   }
 
-  const { mainPackages, startHere } = computePackagesAndStartHere(allBlobs, dependencies, fileContents);
-  const setupInfo = extractSetupInfo(
-    allBlobs,
-    dependencies,
-    manifests,
-    fileContents,
-    mainLanguage !== "Unknown" ? mainLanguage : repoData.language || "Unknown",
-    packageJson,
-    readmeText || undefined
-  );
-
-  reporter.report({
-    stage: "code_map",
-    status: "running",
-    label: "Finding imports and building the code map",
-  });
-  const parsedImports = parseResolvedImports(fileContents, new Set(allBlobs.map((f) => f.path)));
-  const graphData = buildGraphFromFiles(files, parsedImports.importGraph, repo);
-  reporter.report({
-    stage: "code_map",
-    status: "done",
-    label: "Finding imports and building the code map",
-    detail: `${Object.keys(fileContents).length} files scanned, ${graphData.links.length} connections found`,
-  });
-
-  reporter.report({
-    stage: "tech_debt",
-    status: "running",
-    label: "Running tech debt checks",
-  });
-  const { items: techDebtItems, checksRan: techDebtChecks } = buildTechDebtItems(
-    allBlobs,
-    packageJson,
-    manifests,
-    fileContents,
-    parsedImports
-  );
-  reporter.report({
-    stage: "tech_debt",
-    status: "done",
-    label: "Running tech debt checks",
-    detail: `${techDebtChecks.length} checks run, ${techDebtItems.length} findings`,
-  });
-
-  reporter.report({
-    stage: "summary_prep",
-    status: "running",
-    label: "Writing the summary",
-  });
-  const hasReadme = Boolean(readmeText && readmeText.trim().length > 0);
-  const artifacts = generateArtifacts(
-    repo,
-    `${owner}/${repo}`,
-    repoData.description || "",
-    mainLanguage !== "Unknown" ? mainLanguage : repoData.language || "Unknown",
-    allBlobs,
-    dependencies,
-    techDebtItems,
-    packageJson,
-    readmeText || undefined
-  );
-  const aiSettings = getAISettings();
-  const engineLabel =
-    aiSettings.provider === "repoai"
-      ? "RepoAI AI"
-      : aiSettings.provider === "openai"
-      ? "OpenAI"
-      : aiSettings.provider === "groq"
-      ? "Groq"
-      : "Google Gemini";
-  reporter.report({
-    stage: "summary_prep",
-    status: "done",
-    label: "Writing the summary",
-    detail: engineLabel,
-  });
+  // If server AI was requested but stream ended without insights or insights_error, mark unavailable
+  if (reqOptions.ai && !receivedInsights && !receivedInsightsError) {
+    const errText = "AI overview unavailable";
+    hydratedRepo = { ...hydratedRepo, insightsError: errText };
+    options?.onInsightsError?.(errText);
+  }
 
   return {
-    id: `${owner}/${repo}`.toLowerCase(),
-    name: repo,
-    fullName: `${owner}/${repo}`,
-    owner,
-    source: "github",
-    url,
-    description: repoData.description || "",
-    stars: typeof repoData.stargazers_count === "number" ? repoData.stargazers_count : undefined,
-    forks: typeof repoData.forks_count === "number" ? repoData.forks_count : undefined,
-    language: mainLanguage !== "Unknown" ? mainLanguage : repoData.language || "Unknown",
-    mainLanguage,
-    license: repoData.license?.spdx_id && repoData.license.spdx_id !== "NOASSERTION" ? repoData.license.spdx_id : undefined,
-    defaultBranch,
-    commitSha,
-    commitShortSha: commitSha ? commitSha.slice(0, 7) : undefined,
-    hasReadme,
-    totalFiles: allBlobs.length,
-    treeTruncated,
-    languages,
-    languageBreakdown,
-    dependencies,
-    topFolders,
-    extraFolderCount,
-    startHere,
-    mainPackages,
-    files,
-    graphData,
-    artifacts,
-    techDebtItems,
-    techDebtChecks,
-    packageJson,
-    setupInfo,
-    analyzedAt: new Date().toISOString(),
+    ...hydratedRepo,
     analysisSteps: reporter.getSnapshot(),
     analysisDurationMs: reporter.getTotalDurationMs(),
   };
@@ -2272,14 +2091,13 @@ export async function analyzeLocalFiles(
 }
 
 export async function fetchGitHubFileContent(repo: AnalyzedRepo, filePath: string): Promise<string> {
-  const existing = repo.files.find((f) => f.path === filePath)?.content;
+  const existing = repo.files.find((f) => f.path === filePath)?.content ?? repo.rawFiles?.[filePath];
   if (existing) return existing;
 
-  if (repo.source === "github") {
-    const ref = repo.commitSha || repo.defaultBranch || "main";
+  if (repo.source === "github" && repo.commitSha) {
     try {
       const res = await fetch(
-        `https://raw.githubusercontent.com/${repo.owner}/${repo.name}/${ref}/${encodeGitHubPath(filePath)}`
+        `https://raw.githubusercontent.com/${repo.owner}/${repo.name}/${repo.commitSha}/${encodeGitHubPath(filePath)}`
       );
       if (res.ok) return await res.text();
     } catch {

@@ -3,6 +3,7 @@
 This document describes the **actual implemented frontend** of RepoAI as read directly from the source code. Everything here reflects the exact files, functions, types, requests, and UI behaviors currently in the repository.
 
 ## Change log
+- **2026-12-26**: Connected GitHub repository analysis to `POST /api/repos/analyze` NDJSON stream (`analyzeGitHubRepo`, `createBackendProgressMapper`), gated `x-access-key` behind `import.meta.env.DEV`, hydrated browser-computed fields (`dependencies`, `packageJson`, `setupInfo`, `artifacts.setup`, `artifacts.summarize`) from `rawFiles`, opened workspace on `repo` event and updated `insights` / `insightsError` (`"AI overview unavailable"`) in-stream without rendering `insights.purpose` or `"Basic mode"`, restricted `fetchGitHubFileContent` to `commitSha`, restricted GitHub Tech Debt checks list to `repo.techDebtChecks`, displayed `repo.analysis.notes`, stripped `rawFiles` and `insights.fileDescriptions` in `trimSessionForStorage`, and added `https://repoai-v2.vercel.app` to `vercel.json` CSP `connect-src` (`src/lib/repoAnalyzer.ts`, `src/services/backendProgressMapper.ts`, `src/hooks/useWorkspaceStore.ts`, `src/pages/Index.tsx`, `src/components/workspace/ArtifactPane.tsx`, `src/lib/workspaceSync.ts`, `vercel.json`; Change log, Sections 1, 3, 5, 8).
 - **2026-12-21**: Removed `size === 0` early rejection in `analyzeGitHubRepo` so tiny repos with `size === 0` proceed to `/git/trees` and only empty trees (`409`, `404`, or `0` blobs) fail with `"Nothing to analyse"` (`src/lib/repoAnalyzer.ts`, `FRONTEND_GUIDE.md`; Change log, Section 1).
 - **2026-12-21**: Re-tested `B-13` empty GitHub repository in live Chrome with `https://github.com/xdmjun/wxappUnpacker` (`size: 0`); confirmed `"Nothing to analyse"` / `"This repository has no files."` (`FRONTEND_GUIDE.md`; Change log, Section 1).
 - **2026-12-21**: QA status updated: B-04, B-05, B-06, B-23 verified manually; B-13 empty GitHub repo pending retest (`FRONTEND_GUIDE.md`; Change log, Section 1).
@@ -243,28 +244,19 @@ From `supabase/workspace_sessions.sql` and `supabase/delete_user.sql`:
 ### Path A: GitHub Repository (`analyzeGitHubRepo` in `src/lib/repoAnalyzer.ts`)
 Triggered from `AIConfigContainer` or `CommandPalette` → `Index.tsx:handleAnalyze(feature, input, null)`.
 
-Requests made **in order** (all unauthenticated `fetch()` with no custom headers):
-
-1. **Repo Metadata**:
-   - `GET https://api.github.com/repos/${owner}/${repo}`
-   - Errors: `404` → `"Repository ... was not found or is private."`, `403` → `"GitHub API rate limit reached..."`, other → `"GitHub API error (status)..."`.
-   - Reads: `default_branch` (fallback `"main"`), `description`, `stargazers_count`, `forks_count`, `language`, `license.spdx_id`.
-2. **Resolve Pinned Commit SHA** (best-effort `try/catch`):
-   - `GET https://api.github.com/repos/${owner}/${repo}/commits/${encodeURIComponent(defaultBranch)}`
-   - Reads: `sha`.
-3. **Recursive File Tree**:
-   - `GET https://api.github.com/repos/${owner}/${repo}/git/trees/${encodeURIComponent(refForTree)}?recursive=1`
-   - Reads: `sha` (if commitSha missing), `tree` array (`{ type, path, size }`). Filters to `type === "blob"` and `!path.includes("node_modules/")`. Slices `files = allBlobs.slice(0, 500)`.
-4. **Parallel Raw File Fetches (`Promise.all`)**:
-   - `GET https://raw.githubusercontent.com/${owner}/${repo}/${ref}/${path}` (no auth headers; does not count against GitHub REST 60/hr API quota).
-   - Fetches root `readme.md` (case-insensitive) + whichever of these 15 root files exist in `allBlobs`:
-     `package.json`, `requirements.txt`, `pyproject.toml`, `go.mod`, `pom.xml`, `.nvmrc`, `.node-version`, `.python-version`, `runtime.txt`, `.env.example`, `.env.sample`, `.env.template`, `Dockerfile`, `Makefile`, `tsconfig.json`.
-5. **Parallel Top Source File Fetches (`Promise.all`)**:
-   - Filters `allBlobs` to `inferSourceLanguage(f.path) !== null && f.size < 80000`.
-   - Ranks by `(includes("App."|"main."|"index.") ? 10 : 0) + (startsWith("src/") ? 5 : 0)`.
-   - Takes top **10** files and fetches each via `GET https://raw.githubusercontent.com/${owner}/${repo}/${ref}/${path}`.
-6. **Optional Summary AI Call** (when `ArtifactPane` mounts for the new `repo`):
-   - Calls `generateRepoSummaryInsights(repo)`. If `provider === "built-in"` or no `apiKey`, runs synchronously in-browser. Otherwise calls OpenAI/Groq/Gemini (see below).
+1. **Backend Stream Request**:
+   - `POST {VITE_API_BASE_URL}/api/repos/analyze` with JSON `{ url, ai: !isOwnKeyModeActive() }`.
+   - Headers: `Content-Type: application/json`, `Authorization: Bearer <supabase-token>` when signed in, and `x-access-key` (`VITE_DEV_ACCESS_KEY`) only when `import.meta.env.DEV` is `true`.
+   - Pre-stream HTTP errors (`400` `bad_url`, `401` `bad_key`, `429` `busy`/`limit` with `retryAfterS`) and mid-stream `error` events map to `AnalysisStageError` / `ProgressError`.
+2. **NDJSON Stream & Progress (`createBackendProgressMapper`)**:
+   - Reads `response.body.getReader()` line-by-line and maps `stage`, `progress`, `cached`, `done`, and `error` events to `ProgressEvent`s.
+3. **`repo` Event & Browser Hydration**:
+   - When the `repo` event arrives, `hydrateRepoFromRawFiles` computes `dependencies`, `packageJson`, `setupInfo`, `artifacts.setup`, and `artifacts.summarize` from `repo.rawFiles` in the browser, and `onRepoReady` opens the workspace immediately.
+4. **`insights` / `insights_error` Events**:
+   - When `insights` arrives later in the same stream, `updateSessionRepo` attaches `repo.insights` to the active session (Summary renders `claims` and `folderDescriptions` without displaying `insights.purpose`).
+   - On `insights_error` (or if AI fails), Summary displays `"AI overview unavailable"` with no `"Basic mode"` notice.
+5. **On-Demand File Previews (`fetchGitHubFileContent`)**:
+   - Checks `repo.files` / `repo.rawFiles` first; otherwise fetches from `raw.githubusercontent.com` at the analyzed `repo.commitSha` (not the branch name).
 
 ### Path B: Local Folder Upload (`analyzeLocalFiles` in `src/lib/repoAnalyzer.ts`)
 - Filters `FileList` to exclude paths containing `node_modules/` or `.git/`.
@@ -726,7 +718,7 @@ JSON examples:
 
 | Data / Capability | What Frontend Does Now | Move to Backend? | Endpoint & Response Fields UI Needs | Streaming / Progress Events |
 |---|---|---|---|---|
-| **GitHub Repo Indexing & File Tree** | 3 unauthenticated GitHub REST calls + `10` raw file fetches in `repoAnalyzer.ts` emitting real `ProgressEvent`s; 60 req/hr IP limit; private repos fail | **Yes** | `POST /api/repos/analyze` `{ url, ai: !isOwnKeyModeActive() }` → NDJSON stream (`stage`, `progress`, `cached`, `repo`, `insights`, `done`, `error`) + HTTP 429 `{ error: "busy" \| "limit", retryAfterS }` | Mapped by `createBackendProgressMapper` (`src/services/backendProgressMapper.ts`) to `ProgressEvent` (`resolving_commit`, `fetching_tree`, `downloading_archive`, `parsing_imports`, `building_graph`, `describing_files`, `writing_overview`) |
+| **GitHub Repo Indexing & File Tree** | Connected to `POST {VITE_API_BASE_URL}/api/repos/analyze` NDJSON stream in `repoAnalyzer.ts`; hydrates `dependencies`, `packageJson`, `setupInfo`, `artifacts.setup`, and `artifacts.summarize` from `rawFiles` | **Done** | `POST /api/repos/analyze` `{ url, ai: !isOwnKeyModeActive() }` → NDJSON stream (`stage`, `progress`, `cached`, `repo`, `insights`, `insights_error`, `done`, `error`) + HTTP 429 `{ error: "busy" \| "limit", retryAfterS }` | Mapped by `createBackendProgressMapper` (`src/services/backendProgressMapper.ts`) to `ProgressEvent` (`resolving_commit`, `fetching_tree`, `downloading_archive`, `parsing_imports`, `building_graph`, `describing_files`, `writing_overview`) |
 | **Local Folder Analysis** | Browser `FileList` + `File.text()` in `analyzeLocalFiles` | **Optional** (keep local privacy, or send parsed manifest/ASTs) | If backend-assisted: `POST /api/repos/analyze-local` `{ files: [{ path, content }] }` → `AnalyzedRepo` | Same progress stream if offloaded |
 | **File Content Fetch** | `fetchGitHubFileContent` hits `raw.githubusercontent.com` directly | **Yes** (for private repos & caching) | `GET /api/repos/:repoId/file?path=...` → `{ path, content, size, language }` | None |
 | **AI Summary Insights** | `generateRepoSummaryInsights` calls OpenAI/Groq/Gemini from browser or `buildDeterministicSummary` | **Yes** | `POST /api/repos/:repoId/summary` → `{ claims: VerifiedClaim[], folderDescriptions: Record<string, string>, modelLabel: string }` | Optional SSE |

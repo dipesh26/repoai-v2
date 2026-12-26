@@ -1,6 +1,36 @@
 # RepoAI v2 backend: HANDOFF
 Updated 21 Dec 2026 (M-A finished in code). Contains no secrets. Frontend: separate React/Vite app (FRONTEND_GUIDE.md). Demo 31 Dec, freeze 28 Dec.
 
+## Update 26 Dec (newer than anything below; where they differ, this wins)
+
+Roles: backend is built in the main build chat only; Antigravity builds the frontend (`frontend/`); the advisor chat reviews.
+Repo: one repo, repoai-v2 (backend at top level, `frontend/`). Old `RepoAI` repo stays untouched. Report work as "Tested" or "Not run".
+
+State at facaf26: deployed, auto deploy works. 149 tests passed on the laptop (at 9fd86e2). Frontend builds.
+Live analyze, AI off, ONE run each: pallets/click 179 files 2.3 s; vuejs/core 710 files 2.8 s; facebook/react 7,353 files 19.7 s server time. React with AI 28.5 s (gemini-3.5-flash-lite).
+
+Decisions:
+- Verified rule: every claim shown (server AI, chat, own-key AI) is checked against the code at the pinned commit. Unchecked claims are not shown.
+- Languages (replaces 37): all. Go, then C and C++, then the rest best effort; an edge only if the target is in the git list; coverage in analysis.notes.
+- Samples (replaces 6): Linux, TensorFlow, Kubernetes. Offline script on the laptop saves real results (commit, savedAt, real stage timings). Live first; on failure or timeout send the saved one in a `cached` event, marked as saved. `fresh:true` (`?fresh=1`) forces live. Same result for every visitor. No fake timer.
+- AI (replaces 42): small model describes files, larger model writes the overview, automatic fallback to small when its daily quota ends. Model and tier per claim. Big repos: top-ranked files only, noted.
+- Token check: ask Supabase (keeps 47), with a cache in front.
+- Own key: `ai:false`, browser calls the provider. Add a verify endpoint (no AI, no key): claims + repo + commit -> pass/fail per claim. CORS headers x-user-ai-provider / -key / -model behind a flag, default off. Keys never logged, stored or echoed; strip hidden characters.
+- Big repos: up to about 250 s (Hobby max 300 s), structure first, honest partial notes, AI never blocks structure, one uncached run at a time, measure CPU per repo (4 h/month). Syntax-error files counted as partly read.
+- Empty repo: git file list, never `size` (keeps 50).
+- Timings quoted to faculty or in the paper: median of 3 runs.
+- Chat: contract below; `not_indexed` re-runs analyze; citations verified before display.
+- CORS: localhost:8080 only until the frontend is deployed, then add its exact origin by env var. No public frontend before limits and cache.
+- Frontend: strip rawFiles and bulky fields before Supabase sync.
+- Launch task: record what goes to which AI provider, what is logged, what is cached.
+
+Step 2 (26 Dec): code written in `repoai/gate.py`; 161 tests pass with fakes (GitHub, Supabase, Upstash). NOT run on Vercel or against real Upstash/Supabase.
+`/api/repos/analyze` body also takes `fresh` (frontend `?fresh=1` still to do). Cache key repo+commit, 7 days; raise CACHE_VERSION in config when results change. Only complete results are saved. One uncached run (429 busy), 20 uncached runs/hour per user or guest IP (429 limit). A bad or expired token counts as a guest. Old GET analyze endpoints are closed on Vercel once DEV_ACCESS_KEY is removed.
+
+Order: 1 connect frontend, 2 limits/cache/Supabase check, 3 Go + longer budgets + saved results, 4 chat (+ AI split, verify endpoint), 5 C/C++ then Linux and TensorFlow, 6 other languages. Demo 31 Dec, freeze 28 Dec.
+
+Not done: browser test of the new frontend and CORS, Go/C/C++, longer budgets, saved results, cache, limits, chat, AI split, verify endpoint. The AI `purpose` text is not verified. 936 React files had syntax errors.
+
 ## Rules
 Zero budget. Keys never in chat or git. Say "working" only when tested. Windows PowerShell steps with expected results. Plan first, no code before approval. Never say "guaranteed correct": "verified" = named files/functions/imports exist.
 

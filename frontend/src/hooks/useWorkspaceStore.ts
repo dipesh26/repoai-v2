@@ -288,8 +288,18 @@ export function useWorkspaceStore(user: AuthUser | null) {
           void deleteRemoteSession(s.id);
         });
       }
+      return newSessionId;
     },
     [user]
+  );
+
+  const updateSessionRepo = useCallback(
+    (sessionId: string, updater: (repo: AnalyzedRepo) => AnalyzedRepo) => {
+      setSessions((prev) =>
+        prev.map((s) => (s.id === sessionId ? { ...s, repo: updater(s.repo) } : s))
+      );
+    },
+    []
   );
 
   const setActiveArtifact = useCallback(
@@ -371,6 +381,7 @@ export function useWorkspaceStore(user: AuthUser | null) {
     activeSessionId,
     setActiveSessionId,
     openRepoSession,
+    updateSessionRepo,
     setActiveArtifact,
     addMessage,
     updateMessage,

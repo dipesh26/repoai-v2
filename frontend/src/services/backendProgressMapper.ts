@@ -1,5 +1,4 @@
-import { USE_BACKEND_AI_PROXY } from "@/config";
-import type { OnProgressCallback, ProgressEvent } from "./types";
+import type { OnProgressCallback, ProgressError, ProgressEvent } from "./types";
 
 export const BACKEND_STAGE_LABELS: Record<string, string> = {
   resolving_commit: "Pinning the commit",
@@ -12,13 +11,22 @@ export const BACKEND_STAGE_LABELS: Record<string, string> = {
 };
 
 export type BackendStreamMessage =
-  | { event: "stage"; stage: string; t?: number }
-  | { event: "progress"; stage: string; done: number; total: number; t?: number }
-  | { event: "cached"; savedAt: string }
-  | { event: "repo"; repo: unknown }
-  | { event: "insights"; insights: unknown }
-  | { event: "done"; partial?: boolean; timings?: Record<string, number> }
-  | { event: "error"; code?: string; message?: string };
+  | { event: "stage"; stage: string; t?: number; commit?: string }
+  | {
+      event: "progress";
+      stage: string;
+      done: number;
+      total: number;
+      t?: number;
+      detail?: string;
+      truncated?: boolean;
+    }
+  | { event: "cached"; savedAt: string; t?: number }
+  | { event: "repo"; repo: unknown; t?: number }
+  | { event: "insights"; insights: unknown; t?: number }
+  | { event: "insights_error"; message?: string; t?: number }
+  | { event: "done"; partial?: boolean; timings?: Record<string, number>; t?: number }
+  | { event: "error"; code?: string; message?: string; t?: number };
 
 export interface BackendRateLimitBody {
   error: "busy" | "limit";
@@ -45,20 +53,63 @@ export function mapBackendRateLimitError(body: BackendRateLimitBody): ProgressEv
   };
 }
 
+export function mapBackendStreamError(code?: string, message?: string): ProgressError {
+  switch (code) {
+    case "not_found":
+      return {
+        title: "Repository not found",
+        reason: message || "Check the link, and use a public repository.",
+        whatToDo: "",
+        httpStatus: 404,
+        rawMessage: message || "not_found",
+      };
+    case "rate_limited":
+      return {
+        title: "GitHub rate limit reached",
+        reason: message || "GitHub rate limit reached. Try again shortly.",
+        whatToDo: "",
+        httpStatus: 429,
+        rawMessage: message || "rate_limited",
+      };
+    case "empty_repo":
+      return {
+        title: "Nothing to analyse",
+        reason: message || "This repository has no files.",
+        whatToDo: "",
+        rawMessage: message || "empty_repo",
+      };
+    case "network":
+    case "time_budget":
+    case "bad_archive":
+      return {
+        title: "Analysis failed",
+        reason: message || "Could not fetch or read the repository archive.",
+        whatToDo: "Retry in a moment.",
+        rawMessage: `${code}: ${message || ""}`,
+      };
+    default:
+      return {
+        title: "Analysis failed",
+        reason: message || "Backend analysis failed.",
+        whatToDo: "Retry or check your repository URL.",
+        rawMessage: message || code || "internal",
+      };
+  }
+}
+
 export function createBackendProgressMapper(onProgress?: OnProgressCallback) {
   let activeStage: string | null = null;
+  let buffer = "";
   const seenStages = new Set<string>();
 
   const handleMessage = (msg: BackendStreamMessage) => {
-    if (!USE_BACKEND_AI_PROXY) return;
-
     if (msg.event === "stage") {
       if (activeStage && activeStage !== msg.stage) {
         onProgress?.({
           stage: activeStage,
           status: "done",
           label: BACKEND_STAGE_LABELS[activeStage] || activeStage,
-          endedAt: msg.t ?? Date.now(),
+          endedAt: Date.now(),
         });
       }
       activeStage = msg.stage;
@@ -67,7 +118,8 @@ export function createBackendProgressMapper(onProgress?: OnProgressCallback) {
         stage: msg.stage,
         status: "running",
         label: BACKEND_STAGE_LABELS[msg.stage] || msg.stage,
-        startedAt: msg.t ?? Date.now(),
+        detail: msg.commit ? msg.commit.slice(0, 7) : undefined,
+        startedAt: Date.now(),
       });
       return;
     }
@@ -80,7 +132,7 @@ export function createBackendProgressMapper(onProgress?: OnProgressCallback) {
         label: BACKEND_STAGE_LABELS[msg.stage] || msg.stage,
         done: msg.done,
         total: msg.total,
-        detail: msg.total > 0 ? `${msg.done} of ${msg.total}` : undefined,
+        detail: msg.detail || (msg.total > 0 ? `${msg.done} of ${msg.total}` : undefined),
       });
       return;
     }
@@ -112,6 +164,7 @@ export function createBackendProgressMapper(onProgress?: OnProgressCallback) {
           stage: activeStage,
           status: "done",
           label: BACKEND_STAGE_LABELS[activeStage] || activeStage,
+          endedAt: Date.now(),
         });
         activeStage = null;
       }
@@ -124,30 +177,42 @@ export function createBackendProgressMapper(onProgress?: OnProgressCallback) {
         stage,
         status: "failed",
         label: BACKEND_STAGE_LABELS[stage] || "Analysis failed",
-        error: {
-          reason: msg.message || "Backend analysis failed.",
-          whatToDo: "Retry or check your repository URL.",
-        },
+        error: mapBackendStreamError(msg.code, msg.message),
       });
     }
   };
 
-  const feedNdjsonChunk = (chunk: string, onPayload?: (msg: BackendStreamMessage) => void) => {
-    for (const rawLine of chunk.split("\n")) {
-      const line = rawLine.trim();
-      if (!line) continue;
-      try {
-        const parsed = JSON.parse(line) as BackendStreamMessage;
-        handleMessage(parsed);
-        onPayload?.(parsed);
-      } catch {
-        // ignore incomplete/malformed NDJSON line
-      }
+  const processLine = (rawLine: string, onPayload?: (msg: BackendStreamMessage) => void) => {
+    const line = rawLine.trim();
+    if (!line) return;
+    try {
+      const parsed = JSON.parse(line) as BackendStreamMessage;
+      handleMessage(parsed);
+      onPayload?.(parsed);
+    } catch {
+      // ignore malformed NDJSON line
     }
+  };
+
+  const feedNdjsonChunk = (chunk: string, onPayload?: (msg: BackendStreamMessage) => void) => {
+    buffer += chunk;
+    const lines = buffer.split("\n");
+    buffer = lines.pop() ?? "";
+    for (const rawLine of lines) {
+      processLine(rawLine, onPayload);
+    }
+  };
+
+  const flush = (onPayload?: (msg: BackendStreamMessage) => void) => {
+    if (buffer.trim()) {
+      processLine(buffer, onPayload);
+    }
+    buffer = "";
   };
 
   return {
     handleMessage,
     feedNdjsonChunk,
+    flush,
   };
 }

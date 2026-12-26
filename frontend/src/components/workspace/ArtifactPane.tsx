@@ -35,6 +35,7 @@ import {
   AI_SETTINGS_EVENT,
   clearAIKey,
   generateRepoSummaryInsights,
+  isOwnKeyModeActive,
   RepoSummaryInsights,
 } from "@/lib/aiClient";
 import { ArtifactTabId } from "@/hooks/useWorkspaceStore";
@@ -135,16 +136,43 @@ export const ArtifactPane = ({
     return () => window.removeEventListener(AI_SETTINGS_EVENT, sync);
   }, []);
 
+  const repoIdentityKey = `${repo.id}:${repo.analyzedAt}`;
+
   useEffect(() => {
-    const controller = new AbortController();
     setSelectedFile(null);
     setFilePreview("");
     setFileSearch("");
     setHighlightLine(null);
     setExpandedFolders({ src: true });
+    setSelectedPackage(null);
+  }, [repoIdentityKey]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+
+    if (repo.insights) {
+      setInsights(repo.insights);
+      setInsightsError(null);
+      setLoadingInsights(false);
+      return () => controller.abort();
+    }
+
+    if (repo.insightsError) {
+      setInsights(null);
+      setInsightsError("AI overview unavailable");
+      setLoadingInsights(false);
+      return () => controller.abort();
+    }
+
+    if (repo.source === "github" && !isOwnKeyModeActive()) {
+      setInsights(null);
+      setInsightsError(null);
+      setLoadingInsights(true);
+      return () => controller.abort();
+    }
+
     setInsights(null);
     setInsightsError(null);
-    setSelectedPackage(null);
     setLoadingInsights(true);
 
     generateRepoSummaryInsights(repo, controller.signal)
@@ -154,9 +182,9 @@ export const ArtifactPane = ({
           setLoadingInsights(false);
         }
       })
-      .catch((err) => {
+      .catch(() => {
         if (!controller.signal.aborted) {
-          setInsightsError(err instanceof Error ? err.message : "Failed to generate summary.");
+          setInsightsError("AI overview unavailable");
           setLoadingInsights(false);
         }
       });
@@ -600,17 +628,20 @@ export const ArtifactPane = ({
             warning: repo.techDebtItems.filter((i) => i.severity === "warning").length,
             info: repo.techDebtItems.filter((i) => i.severity === "info").length,
           };
-          const checksRan = repo.techDebtChecks || [
-            "Secret-looking strings",
-            "Broken relative imports",
-            "Circular imports",
-            "Unused dependencies",
-            "Missing lockfile",
-            "Oversized source files (>100 KB)",
-            "TODO / FIXME & debug leftovers",
-            "Missing automated tests",
-            "tsconfig.json strict flag",
-          ];
+          const checksRan =
+            repo.source === "github"
+              ? repo.techDebtChecks || []
+              : repo.techDebtChecks || [
+                  "Secret-looking strings",
+                  "Broken relative imports",
+                  "Circular imports",
+                  "Unused dependencies",
+                  "Missing lockfile",
+                  "Oversized source files (>100 KB)",
+                  "TODO / FIXME & debug leftovers",
+                  "Missing automated tests",
+                  "tsconfig.json strict flag",
+                ];
 
           return (
             <div className="h-full overflow-y-auto overscroll-contain p-4 md:p-6">
@@ -803,16 +834,18 @@ export const ArtifactPane = ({
                     <div className="text-sm font-medium text-zinc-800 dark:text-zinc-200">
                       No issues found by the checks we run
                     </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {checksRan.map((check) => (
-                        <span
-                          key={check}
-                          className="px-2.5 py-1 rounded-lg bg-[#fcfcfd] dark:bg-[#212124] border border-zinc-900/[0.07] dark:border-white/[0.07] text-[11px] text-zinc-500 dark:text-zinc-400"
-                        >
-                          {check}
-                        </span>
-                      ))}
-                    </div>
+                    {checksRan.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {checksRan.map((check) => (
+                          <span
+                            key={check}
+                            className="px-2.5 py-1 rounded-lg bg-[#fcfcfd] dark:bg-[#212124] border border-zinc-900/[0.07] dark:border-white/[0.07] text-[11px] text-zinc-500 dark:text-zinc-400"
+                          >
+                            {check}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -956,19 +989,21 @@ export const ArtifactPane = ({
                 </div>
               ) : insightsError ? (
                 <div className="space-y-2">
-                  <p className="text-xs text-red-600 dark:text-red-400 break-words">
-                    {insightsError}
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400 break-words">
+                    AI overview unavailable
                   </p>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      clearAIKey();
-                      toast.success("Switched to RepoAI AI");
-                    }}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium bg-blue-600 hover:bg-blue-500 text-white transition-colors"
-                  >
-                    Switch to RepoAI AI
-                  </button>
+                  {isOwnKeyModeActive() && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        clearAIKey();
+                        toast.success("Switched to RepoAI AI");
+                      }}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium bg-blue-600 hover:bg-blue-500 text-white transition-colors"
+                    >
+                      Switch to RepoAI AI
+                    </button>
+                  )}
                 </div>
               ) : insights && insights.claims.length > 0 ? (
                 <div className="space-y-2 text-[15px] leading-[1.5] md:text-sm md:leading-relaxed text-zinc-800 dark:text-[#ececf1] break-words [overflow-wrap:anywhere]">
@@ -984,6 +1019,16 @@ export const ArtifactPane = ({
                     ? "Summary could not be verified against the repository files."
                     : "No README found. Inspect the manifest or source files below."}
                 </p>
+              )}
+
+              {repo.analysis?.notes && repo.analysis.notes.length > 0 && (
+                <div className="pt-2 border-t border-zinc-900/[0.06] dark:border-white/[0.06] space-y-1">
+                  {repo.analysis.notes.map((note, idx) => (
+                    <p key={idx} className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                      {note}
+                    </p>
+                  ))}
+                </div>
               )}
             </div>
 

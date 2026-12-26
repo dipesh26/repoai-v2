@@ -86,10 +86,15 @@ export function getSupabaseUserId(token: string): string | null {
 }
 
 export function trimSessionForStorage(session: WorkspaceSession): WorkspaceSession {
+  const trimmedInsights = session.repo.insights
+    ? { ...session.repo.insights, fileDescriptions: undefined }
+    : undefined;
   return {
     ...session,
     repo: {
       ...session.repo,
+      rawFiles: undefined,
+      insights: trimmedInsights,
       files: session.repo.files.slice(0, 150).map((f) => ({ ...f, content: undefined })),
     },
   };

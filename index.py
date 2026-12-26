@@ -16,13 +16,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
-from repoai import frontend_stream, pipeline
+from repoai import frontend_stream, gate, github, pipeline
 from repoai.urls import parse_github_url
 from repoai.ai import discovery
 from repoai.ai.providers import GeminiClient, GroqClient, clean_key
 from repoai.ai.router import Router
 from repoai.ai.store import get_store
-from repoai.config import VERSION
+from repoai.config import BUSY_RETRY_S, VERSION
 
 BASE = Path(__file__).parent
 app = FastAPI(title="RepoAI v2", docs_url=None, redoc_url=None, openapi_url=None)
@@ -72,15 +72,19 @@ def model_infos(clients):
     return _models["infos"]
 
 
-def make_router():
+def shared_store():
     global _store
+    _store = _store or get_store()
+    return _store
+
+
+def make_router():
     clients = ai_clients()
     if not clients:
         return None
     infos = model_infos(clients)
-    _store = _store or get_store()
     limits = {(i.provider, i.id): i.limits for i in infos if i.limits}
-    return Router(clients, discovery.build_chains(infos), limits, _store)
+    return Router(clients, discovery.build_chains(infos), limits, shared_store())
 
 
 def access_required():
@@ -122,10 +126,29 @@ def health():
         fastapi_version = "unknown"
     return {"ok": True, "version": VERSION, "instance": INSTANCE, "instance_age_s": round(time.time() - STARTED, 1),
             "python": platform.python_version(), "fastapi": fastapi_version,
-            "access_key_required": access_required(), "extractor": get_extractor().info()}
+            "access_key_required": access_required(), "extractor": get_extractor().info(),
+            "store": store_status(), "login_check": gate.auth_settings() is not None}
+
+
+def store_status():
+    """Which store is in use, and whether a write and read really work."""
+    store = shared_store()
+    try:
+        store.set("health", "1", 60)
+        ok = store.get("health") == "1"
+    except Exception:
+        ok = False
+    return {"type": type(store).__name__, "ok": ok}
+
+
+def legacy_closed():
+    """The older GET endpoints have no limits, so on Vercel they work only while the access key is set."""
+    return bool(os.environ.get("VERCEL")) and not access_required()
 
 
 def _guard(request, repo, ref):
+    if legacy_closed():
+        return JSONResponse({"error": "not found"}, status_code=404)
     if not access_ok(request):
         return JSONResponse({"error": "bad_key", "message": "The access key is missing or wrong."}, status_code=401)
     if bad_target(repo, ref):
@@ -171,6 +194,7 @@ class AnalyzeBody(BaseModel):
     url: str
     ref: Optional[str] = None
     ai: bool = True
+    fresh: bool = False
 
 
 @app.post("/api/repos/analyze")
@@ -186,14 +210,47 @@ def analyze_repo(request: Request, body: AnalyzeBody):
     ref = body.ref or url_ref or "HEAD"
     if bad_target(repo, ref):
         return JSONResponse({"error": "bad_url", "message": "That repository address or branch is not valid."}, status_code=400)
-    router = make_router() if body.ai else None
+    store = shared_store()
+    try:
+        sha = github.resolve_sha(repo, ref)
+    except github.GitHubError as e:
+        return ndjson([{"event": "error", "code": e.code, "message": e.message, "t": 0}])
+    if not body.fresh:
+        entry = gate.load(store, repo, sha)
+        if entry and (not body.ai or entry.get("insights")):
+            return ndjson(gate.replay(entry, body.ai))
 
-    def stream():
-        for ev in pipeline.analyze(repo, ref, extractor=get_extractor(), router=router, emit="frontend"):
-            for out in frontend_stream.translate(ev):
-                yield json.dumps(out, separators=(",", ":")) + "\n"
+    lock = gate.Lock(store)
+    if not lock.acquire():
+        return too_many("busy", "Another repository is being analysed. Try again shortly.", BUSY_RETRY_S)
+    try:
+        uid = gate.user_id(store, request.headers.get("authorization"))
+        ip = gate.client_ip(request.headers, request.client.host if request.client else "")
+        wait = gate.take_limit(store, uid, ip)
+        if wait:
+            lock.release()
+            return too_many("limit", "The hourly analysis limit is used up.", wait)
+        router = make_router() if body.ai else None
+    except Exception:
+        lock.release()
+        raise
 
-    return StreamingResponse(stream(), media_type="application/x-ndjson", headers=NOBUF)
+    def events():
+        # the commit is already resolved, so the pipeline is given the commit id
+        for ev in pipeline.analyze(repo, sha, extractor=get_extractor(), router=router, emit="frontend"):
+            yield from frontend_stream.translate(ev)
+
+    return ndjson(gate.record(events(), store, repo, sha, lock))
+
+
+def ndjson(events):
+    lines = (json.dumps(ev, separators=(",", ":")) + "\n" for ev in events)
+    return StreamingResponse(lines, media_type="application/x-ndjson", headers=NOBUF)
+
+
+def too_many(error, message, retry_after_s):
+    return JSONResponse({"error": error, "message": message, "retryAfterS": retry_after_s}, status_code=429,
+                        headers={"Retry-After": str(retry_after_s)})
 
 
 @app.get("/api/analyze-once")

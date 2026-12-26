@@ -28,6 +28,7 @@ const Index = () => {
     activeSession,
     setActiveSessionId,
     openRepoSession,
+    updateSessionRepo,
     setActiveArtifact,
     addMessage,
     updateMessage,
@@ -158,26 +159,71 @@ const Index = () => {
       setCurrentProgressStep(ev);
     };
 
+    let openedSessionId: string | null = null;
     try {
       const repo = isFolder
         ? await analyzeLocalFiles(files!, handleProgress)
-        : await analyzeGitHubRepo(input, controller.signal, handleProgress);
+        : await analyzeGitHubRepo(input, controller.signal, handleProgress, {
+            onRepoReady: (readyRepo) => {
+              if (controller.signal.aborted) return;
+              clearLoadingDelayTimer();
+              setIsCompleting(true);
+              openedSessionId = openRepoSession(readyRepo, targetTab);
+              setViewMode("workspace");
+              setIsLoading(false);
+              setIsCompleting(false);
+              setCurrentProgressStep(null);
+              setLoadingStartedAt(null);
+              toast.success(`Indexed ${readyRepo.fullName} (${readyRepo.totalFiles} files)`);
+            },
+            onInsights: (insights) => {
+              if (controller.signal.aborted || !openedSessionId) return;
+              updateSessionRepo(openedSessionId, (prev) => ({
+                ...prev,
+                insights,
+                insightsError: undefined,
+              }));
+            },
+            onInsightsError: (message) => {
+              if (controller.signal.aborted || !openedSessionId) return;
+              updateSessionRepo(openedSessionId, (prev) => ({
+                ...prev,
+                insightsError: message,
+              }));
+            },
+          });
 
       if (controller.signal.aborted) return;
-      clearLoadingDelayTimer();
-      setIsCompleting(true);
-      openRepoSession(repo, targetTab);
-      setViewMode("workspace");
-      setIsLoading(false);
-      setIsCompleting(false);
-      setCurrentProgressStep(null);
-      setLoadingStartedAt(null);
+      if (openedSessionId) {
+        updateSessionRepo(openedSessionId, (prev) => ({
+          ...prev,
+          analysisSteps: repo.analysisSteps,
+          analysisDurationMs: repo.analysisDurationMs,
+        }));
+      } else {
+        clearLoadingDelayTimer();
+        setIsCompleting(true);
+        openRepoSession(repo, targetTab);
+        setViewMode("workspace");
+        setIsLoading(false);
+        setIsCompleting(false);
+        setCurrentProgressStep(null);
+        setLoadingStartedAt(null);
+        toast.success(`Indexed ${repo.fullName} (${repo.totalFiles} files)`);
+      }
       analyzeAbortRef.current = null;
-      toast.success(`Indexed ${repo.fullName} (${repo.totalFiles} files)`);
     } catch (err) {
       clearLoadingDelayTimer();
       setIsCompleting(false);
       if (controller.signal.aborted || (err instanceof DOMException && err.name === "AbortError")) {
+        return;
+      }
+      if (openedSessionId) {
+        updateSessionRepo(openedSessionId, (prev) => ({
+          ...prev,
+          insightsError: prev.insightsError || "AI overview unavailable",
+        }));
+        analyzeAbortRef.current = null;
         return;
       }
       if (err instanceof AnalysisStageError) {

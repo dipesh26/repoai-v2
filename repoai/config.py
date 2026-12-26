@@ -6,6 +6,13 @@ SCHEMA = 1
 MAX_FILE_BYTES = 256 * 1024      # larger code files are listed but not read
 TIME_BUDGET_S = 40.0             # download plus read budget; after it, analysis is partial
 PROGRESS_EVERY_S = 1.5           # minimum seconds between progress events
+CACHE_VERSION = "1"              # raise this whenever a change alters analysis results
+CACHE_TTL_S = 7 * 24 * 3600
+LOCK_TTL_S = 120
+BUSY_RETRY_S = 20
+LIMIT_PER_HOUR = 20              # uncached analyses per signed-in user, or per IP for guests
+USER_CHECK_TTL_S = 60
+
 KEY_FILES = 30                   # how many key files the ranking returns
 MAX_SYMBOLS_PER_FILE = 200
 

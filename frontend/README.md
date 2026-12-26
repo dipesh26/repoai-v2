@@ -8,7 +8,7 @@ For developers: see [FRONTEND_GUIDE.md](FRONTEND_GUIDE.md) for internal architec
 
 ### Summary
 - Displays repository name, default branch, short commit SHA, and star count (for GitHub repos).
-- Generates an overview ("What it is") from the README and manifests using built-in deterministic rules or a user-supplied AI key.
+- For GitHub repos, displays server-generated AI overview claims and folder descriptions (`insights`) plus `repo.analysis.notes` (or `"AI overview unavailable"` if AI fails). For local folders or own-key mode, generates insights using built-in rules or a user-supplied AI key.
 - Computes file count, main language, dependency count, tech debt count, a percentage language bar, top-level folder counts, "Start here" entry files, and top imported packages.
 
 ### Code Map
@@ -25,14 +25,14 @@ For developers: see [FRONTEND_GUIDE.md](FRONTEND_GUIDE.md) for internal architec
 - Includes a Windows / Mac & Linux command toggle, copyable command boxes, persisted step checkboxes (`localStorage`), and a full dependencies table.
 
 ### Tech Debt
-- Runs client-side checks: secret-looking literals, broken relative/`@/` imports, circular imports, unused `package.json` dependencies (when all source files are scanned), missing lockfile, oversized source files (>100 KB), `TODO`/`FIXME`/`HACK`/`debugger`/`console.log` leftovers, missing test files, and `tsconfig.json` `"strict": false`.
+- For GitHub repos, displays the server's `techDebtItems` and lists only the checks reported in `techDebtChecks` (whole-repo structural checks).
+- For local folders, runs client-side checks: secret-looking literals, broken relative/`@/` imports, circular imports, unused `package.json` dependencies (when all source files are scanned), missing lockfile, oversized source files (>100 KB), `TODO`/`FIXME`/`HACK`/`debugger`/`console.log` leftovers, missing test files, and `tsconfig.json` `"strict": false`.
 - Filters findings by `all`, `critical`, `warning`, and `info`, lets you mark items resolved, and opens affected files at the reported line in the `Files` tab.
-- Note: Content-based checks label how many scanned files were inspected, and unused-dependency checks are skipped on partial scans.
 
 ### Files
 - Displays a searchable folder tree (up to 500 indexed files, with a truncation/cap notice when `totalFiles > 500` or the GitHub tree is truncated).
 - Previews file contents with line numbers, line-wrap toggle, line highlighting, `Copy`, and `Ask AI`.
-- Fetches GitHub file contents on demand from `raw.githubusercontent.com` with per-segment URI encoding.
+- Fetches GitHub file contents on demand from `raw.githubusercontent.com` at the analyzed `commitSha` with per-segment URI encoding.
 
 ### Chat
 - Streams answers in a split-pane chat with `Copy`, `Regenerate`, `Stop`, quick-start prompts, and `@` file attachment autocomplete (supporting `[id]`, `(group)`, `+`, and spaces).
@@ -55,18 +55,17 @@ For developers: see [FRONTEND_GUIDE.md](FRONTEND_GUIDE.md) for internal architec
 - Supports `System`, `Light`, and `Dark` themes, saved in `localStorage`.
 
 ### Not Finished Yet
-- **No backend server**: All GitHub fetching, code analysis, and AI requests run directly in the browser (`RepoAI AI` uses the automatic `Basic mode` local fallback until a backend is connected).
+- **Backend Chat**: GitHub repository indexing and overview insights run on the backend (`POST /api/repos/analyze`), while Chat (`POST /api/chat`) is still using browser BYOK / local fallback until backend chat is connected.
 - **Private GitHub repositories**: Not supported; only public repositories and local folders work.
 
 ## How It Works
 
 1. Paste a public GitHub repository URL, click one of the `Try:` sample buttons, or upload a local folder.
 2. If analysis takes longer than 400 ms, a compact progress modal displays the real current step, live file counts, and elapsed time (with `Cancel` to abort in-flight requests, or `Retry`/`Close` on errors).
-3. For GitHub URLs, the browser fetches repository metadata, default branch commit SHA, and the recursive file tree from the GitHub REST API, then downloads `README.md`, root config/manifest files, and up to 10 top source files from `raw.githubusercontent.com`.
-4. For local folders, the browser reads files directly using the browser `File` API without uploading them to any server.
-5. Browser code computes language shares, folder counts, dependencies, setup steps, tech debt findings, and the 30-node Code Map, then opens the Workspace and records the completed step timings under `"Analysed in X.X s"` in the chat panel.
-6. **Where AI is used**: Only when an external API key (OpenAI, Gemini, or Groq) is configured in Settings, for generating the `Summary` tab's overview/folder descriptions and answering `Chat` messages.
-7. **Where AI is not used**: File indexing, language breakdown, dependency parsing, setup guide extraction, tech debt checks, Code Map layout, and `RepoAI AI` fallback mode all run deterministically in TypeScript.
+3. For GitHub URLs, the frontend calls `POST {VITE_API_BASE_URL}/api/repos/analyze` and reads an NDJSON stream (`stage`, `progress`, `repo`, `insights`, `insights_error`, `done`, `error`). As soon as the `repo` event arrives, the browser hydrates `dependencies`, `packageJson`, `setupInfo`, `artifacts.setup`, and `artifacts.summarize` from `repo.rawFiles` and opens the workspace while AI `insights` stream in.
+4. For local folders, the browser reads and analyzes files directly using the browser `File` API without uploading them to any server.
+5. **Where AI is used**: Server AI (default for GitHub repos) or an external API key (OpenAI, Gemini, or Groq in Settings) for generating the `Summary` tab's overview/folder descriptions and answering `Chat` messages.
+6. **Where AI is not used**: File indexing, language breakdown, dependency parsing, setup guide extraction, tech debt checks, and Code Map layout all run deterministically.
 
 ## Tech Stack
 
@@ -163,7 +162,7 @@ npm run lint     # Runs ESLint
 - **GitHub API rate limit**: Unauthenticated GitHub REST requests are limited to 60 requests per hour per IP (each repo analysis uses 3 REST API calls plus raw file downloads).
 - **GitHub source scan**: Only root `README.md`, 15 root manifest/config files, and up to 10 source files under 80 KB are downloaded during initial analysis.
 - **Local folder file reading**: Only text/config files under 100 KB (excluding `.env`) have their contents read into memory.
-- **Saved workspaces**: Up to 15 sessions are persisted; synced sessions trim `files` to 150 entries without file contents.
+- **Saved workspaces**: Up to 15 sessions are persisted; synced sessions trim `files` to 150 entries without file contents and strip `rawFiles` and `insights.fileDescriptions`.
 - **Repo sizes tested**: Not formally benchmarked yet.
 
 ## Privacy
@@ -196,10 +195,10 @@ npm run lint     # Runs ESLint
 
 | Feature | Current State | Planned Backend Status |
 |---|---|---|
-| GitHub Repo Indexing | Browser GitHub REST + raw fetch | Move to backend proxy/worker with token support and private repo access |
-| Code Map | Heuristic 26-node folder graph in browser | Move to backend AST/import graph builder |
-| Tech Debt Scan | 9 checks on top 10 files + manifests | Move to backend full-repo static analysis |
-| AI Summary & Chat | Browser BYOK or local template fallback | Move to backend AI endpoint with full file context and conversation history |
+| GitHub Repo Indexing & Overview | Connected to `POST /api/repos/analyze` NDJSON stream | Connected to backend |
+| Code Map & Tech Debt (GitHub) | Computed by backend (`graphData`, `techDebtItems`, `techDebtChecks`) | Connected to backend |
+| Local Folder Analysis | Browser `FileList` + deterministic TypeScript analysis | Kept in browser for privacy |
+| Chat | Browser BYOK or local template fallback | Move to backend `/api/chat` with full file context and conversation history |
 | Auth & Session Sync | Supabase Auth + `workspace_sessions` table | Connected to Supabase |
 
 ## Author
