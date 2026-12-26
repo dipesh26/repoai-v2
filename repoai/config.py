@@ -31,7 +31,7 @@ MANIFESTS = {
 ENTRY_NAMES = {
     "main.py", "app.py", "__main__.py", "manage.py", "wsgi.py", "asgi.py", "cli.py",
     "index.js", "index.ts", "index.tsx", "main.js", "main.ts", "server.js", "server.ts",
-    "app.js", "app.ts",
+    "app.js", "app.ts", "app.tsx", "app.jsx", "main.tsx", "main.jsx", "index.jsx", "index.mjs", "main.mjs", "server.mjs",
 }
 
 LOW_PRIORITY_DIRS = {"tests", "test", "__tests__", "spec", "docs", "doc", "examples", "example",

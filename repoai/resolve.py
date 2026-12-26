@@ -1,8 +1,12 @@
 """Turn raw import statements into edges between files of the repository.
 The git file list is the authority for which files exist."""
+import json
 import posixpath
 import sys
 from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+
+from .jsconfig import build_tsconfigs
 
 JS_EXTS = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".json"]
 JS_SWAP = {".js": [".ts", ".tsx"], ".jsx": [".tsx"], ".mjs": [".mts"], ".cjs": [".cts"]}
@@ -16,13 +20,29 @@ STDLIB = set(getattr(sys, "stdlib_module_names", ()))
 
 
 class PathIndex:
-    def __init__(self, paths):
+    def __init__(self, paths, config=None):
+        """config: {repo path: text} for tsconfig.json, jsconfig.json and package.json files (optional)."""
         self.paths = paths
         self.set = set(paths)
         self.top_dirs = {p.split("/", 1)[0] for p in paths if "/" in p}
         self.py_modules = defaultdict(list)
         self.internal_tops = set()
         self._build_python()
+        config = config or {}
+        self.tsconfigs = build_tsconfigs(config)
+        self._cfg_cache = {}
+        self.workspaces, self.pkg_entries = {}, {}
+        for p, text in config.items():
+            if posixpath.basename(p) != "package.json" or "node_modules/" in p:
+                continue
+            try:
+                obj = json.loads(text)
+            except ValueError:
+                continue
+            name = obj.get("name") if isinstance(obj, dict) else None
+            if isinstance(name, str) and name and name not in self.workspaces:
+                self.workspaces[name] = posixpath.dirname(p)
+                self.pkg_entries[name] = [obj[k] for k in ("source", "module", "main", "types") if isinstance(obj.get(k), str)]
 
     def _register(self, dotted, path):
         if dotted and path not in self.py_modules[dotted]:
@@ -109,22 +129,93 @@ class PathIndex:
         return [("external", top)]
 
     # ------------------------------------------------------------ javascript and typescript
+    def _find_js(self, base):
+        base = posixpath.normpath(base)
+        if base.startswith("..") or base == ".":
+            return None
+        cands = [base] + [base + e for e in JS_EXTS] + [posixpath.join(base, "index" + e) for e in JS_EXTS]
+        ext = posixpath.splitext(base)[1]
+        for alt in JS_SWAP.get(ext, []):
+            cands.append(base[: -len(ext)] + alt)
+        for c in cands:
+            if c in self.set:
+                return c
+        return None
+
+    def _nearest_cfg(self, directory):
+        if directory in self._cfg_cache:
+            return self._cfg_cache[directory]
+        d, found = directory, None
+        while True:
+            if d in self.tsconfigs:
+                found = self.tsconfigs[d]
+                break
+            if not d:
+                break
+            d = posixpath.dirname(d)
+        self._cfg_cache[directory] = found
+        return found
+
+    def _alias(self, src, spec):
+        cfg = self._nearest_cfg(posixpath.dirname(src))
+        if cfg is None:
+            return None
+        for pattern, targets in cfg.paths.items():
+            if "*" in pattern:
+                pre, post = pattern.split("*", 1)
+                if spec.startswith(pre) and spec.endswith(post) and len(spec) >= len(pre) + len(post):
+                    mid = spec[len(pre): len(spec) - len(post)]
+                    for t in targets:
+                        hit = self._find_js(t.replace("*", mid, 1))
+                        if hit:
+                            return hit
+            elif spec == pattern:
+                for t in targets:
+                    hit = self._find_js(t)
+                    if hit:
+                        return hit
+        if cfg.base_url is not None:
+            return self._find_js(posixpath.join(cfg.base_url, spec))
+        return None
+
+    def _workspace(self, spec):
+        parts = spec.split("/")
+        name = "/".join(parts[:2]) if spec.startswith("@") else parts[0]
+        if name not in self.workspaces:
+            return None
+        d, sub = self.workspaces[name], spec[len(name):].lstrip("/")
+        if sub:
+            for base in (posixpath.join(d, sub), posixpath.join(d, "src", sub)):
+                hit = self._find_js(base)
+                if hit:
+                    return hit
+        else:
+            for entry in self.pkg_entries.get(name, []):
+                hit = self._find_js(posixpath.join(d, entry))
+                if hit:
+                    return hit
+            for rel in ("src/index", "index", "lib/index", "src/main"):
+                hit = self._find_js(posixpath.join(d, rel))
+                if hit:
+                    return hit
+        pj = posixpath.join(d, "package.json")
+        return pj if pj in self.set else None
+
     def resolve_js(self, src, spec):
         if spec.startswith("."):
             base = posixpath.normpath(posixpath.join(posixpath.dirname(src), spec))
             if base.startswith(".."):
                 return [("unresolved", "path leaves the repository")]
-            cands = [base] + [base + e for e in JS_EXTS] + [posixpath.join(base, "index" + e) for e in JS_EXTS]
-            ext = posixpath.splitext(base)[1]
-            for alt in JS_SWAP.get(ext, []):
-                cands.append(base[: -len(ext)] + alt)
-            for c in cands:
-                if c in self.set:
-                    return [("internal", c)] if c != src else []
+            hit = self._find_js(base)
+            if hit:
+                return [("internal", hit)] if hit != src else []
             return [("unresolved", "relative import not found")]
         if spec.startswith("node:"):
             return [("stdlib", spec[5:].split("/")[0])]
         first = spec.split("/")[0]
+        hit = self._alias(src, spec) or self._workspace(spec)
+        if hit:
+            return [("internal", hit)] if hit != src else []
         if spec.startswith(("@/", "~/", "#", "/")):
             return [("unresolved", "path alias (needs tsconfig)")]
         if first in NODE_BUILTINS:
@@ -135,10 +226,25 @@ class PathIndex:
         return [("external", name)]
 
 
+@dataclass
+class LinkResult:
+    edges: set = field(default_factory=set)
+    ext_by_file: dict = field(default_factory=lambda: defaultdict(set))
+    externals: Counter = field(default_factory=Counter)
+    stdlib: Counter = field(default_factory=Counter)
+    unresolved: Counter = field(default_factory=Counter)
+    broken: dict = field(default_factory=lambda: defaultdict(list))      # path -> [(line, specifier)]
+
+
 def link(index, facts_by_path, lang_by_path):
     """Return edges (set of (src, dst) paths), externals per file, and counters."""
-    edges, ext_by_file = set(), defaultdict(set)
-    externals, stdlib, unresolved = Counter(), Counter(), Counter()
+    r = link_detailed(index, facts_by_path, lang_by_path)
+    return r.edges, r.ext_by_file, r.externals, r.stdlib, r.unresolved
+
+
+def link_detailed(index, facts_by_path, lang_by_path):
+    res = LinkResult()
+    edges, ext_by_file, externals, stdlib, unresolved = res.edges, res.ext_by_file, res.externals, res.stdlib, res.unresolved
     for src, facts in facts_by_path.items():
         lang = lang_by_path[src]
         seen_ext, seen_std = set(), set()
@@ -153,9 +259,11 @@ def link(index, facts_by_path, lang_by_path):
                     seen_std.add(value)
                 else:
                     unresolved[value] += 1
+                    if value == "relative import not found":
+                        res.broken[src].append((ref.line, ("." * ref.level + ref.module) if lang == "python" else ref.module))
         for name in seen_ext:
             externals[name] += 1
             ext_by_file[src].add(name)
         for name in seen_std:
             stdlib[name] += 1
-    return edges, ext_by_file, externals, stdlib, unresolved
+    return res

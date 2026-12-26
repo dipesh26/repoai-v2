@@ -9,10 +9,15 @@ import uuid
 from importlib import metadata
 from pathlib import Path
 
-from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from typing import Optional
 
-from repoai import pipeline
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from pydantic import BaseModel
+
+from repoai import frontend_stream, pipeline
+from repoai.urls import parse_github_url
 from repoai.ai import discovery
 from repoai.ai.providers import GeminiClient, GroqClient, clean_key
 from repoai.ai.router import Router
@@ -21,6 +26,9 @@ from repoai.config import VERSION
 
 BASE = Path(__file__).parent
 app = FastAPI(title="RepoAI v2", docs_url=None, redoc_url=None, openapi_url=None)
+ALLOWED_ORIGINS = [o.strip() for o in os.environ.get("ALLOWED_ORIGINS", "http://localhost:8080,http://127.0.0.1:8080").split(",") if o.strip()]
+app.add_middleware(CORSMiddleware, allow_origins=ALLOWED_ORIGINS, allow_methods=["GET", "POST", "OPTIONS"],
+                   allow_headers=["authorization", "content-type", "x-access-key"], max_age=600)
 INSTANCE = uuid.uuid4().hex[:8]
 STARTED = time.time()
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
@@ -155,6 +163,35 @@ def analyze(request: Request, repo: str, ref: str = "HEAD", ai: int = 1):
             yield line
         yield json.dumps({"event": "served", "result_mb": round(size / 1048576, 2), "instance": INSTANCE,
                           "pid": os.getpid(), "instance_age_s": round(time.time() - STARTED, 1)}) + "\n"
+
+    return StreamingResponse(stream(), media_type="application/x-ndjson", headers=NOBUF)
+
+
+class AnalyzeBody(BaseModel):
+    url: str
+    ref: Optional[str] = None
+    ai: bool = True
+
+
+@app.post("/api/repos/analyze")
+def analyze_repo(request: Request, body: AnalyzeBody):
+    """The endpoint the RepoAI frontend calls. Streams newline-separated JSON events."""
+    if not access_ok(request):
+        return JSONResponse({"error": "bad_key", "message": "The access key is missing or wrong."}, status_code=401)
+    parsed = parse_github_url(body.url)
+    if not parsed:
+        return JSONResponse({"error": "bad_url", "message": "Use a public GitHub repository address, such as https://github.com/owner/name."},
+                            status_code=400)
+    repo, url_ref = parsed
+    ref = body.ref or url_ref or "HEAD"
+    if bad_target(repo, ref):
+        return JSONResponse({"error": "bad_url", "message": "That repository address or branch is not valid."}, status_code=400)
+    router = make_router() if body.ai else None
+
+    def stream():
+        for ev in pipeline.analyze(repo, ref, extractor=get_extractor(), router=router, emit="frontend"):
+            for out in frontend_stream.translate(ev):
+                yield json.dumps(out, separators=(",", ":")) + "\n"
 
     return StreamingResponse(stream(), media_type="application/x-ndjson", headers=NOBUF)
 

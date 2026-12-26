@@ -1,5 +1,7 @@
 tests/
 docs/
+contract/
+tools/
 .venv/
 __pycache__/
 *.md

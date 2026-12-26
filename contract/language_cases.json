@@ -1,0 +1,102 @@
+[
+  {
+    "path": "src/App.tsx",
+    "displayLanguage": "TypeScript",
+    "nodeType": "react"
+  },
+  {
+    "path": "src/util.ts",
+    "displayLanguage": "TypeScript",
+    "nodeType": "ts"
+  },
+  {
+    "path": "a/b.js",
+    "displayLanguage": "JavaScript",
+    "nodeType": "ts"
+  },
+  {
+    "path": "x/y.jsx",
+    "displayLanguage": "JavaScript",
+    "nodeType": "react"
+  },
+  {
+    "path": "tool.py",
+    "displayLanguage": "Python",
+    "nodeType": "ts"
+  },
+  {
+    "path": "main.go",
+    "displayLanguage": "Go",
+    "nodeType": "ts"
+  },
+  {
+    "path": "lib.rs",
+    "displayLanguage": "Rust",
+    "nodeType": "react"
+  },
+  {
+    "path": "style.css",
+    "displayLanguage": "CSS",
+    "nodeType": "react"
+  },
+  {
+    "path": "site.scss",
+    "displayLanguage": "SCSS",
+    "nodeType": "react"
+  },
+  {
+    "path": "index.html",
+    "displayLanguage": "HTML",
+    "nodeType": "react"
+  },
+  {
+    "path": "README.md",
+    "displayLanguage": "Markdown",
+    "nodeType": "react"
+  },
+  {
+    "path": "package.json",
+    "displayLanguage": "Config",
+    "nodeType": "config"
+  },
+  {
+    "path": "ci.yml",
+    "displayLanguage": "Config",
+    "nodeType": "config"
+  },
+  {
+    "path": "vite.config.ts",
+    "displayLanguage": "TypeScript",
+    "nodeType": "config"
+  },
+  {
+    "path": "tailwind.config.js",
+    "displayLanguage": "JavaScript",
+    "nodeType": "config"
+  },
+  {
+    "path": "Dockerfile",
+    "displayLanguage": "Config",
+    "nodeType": "react"
+  },
+  {
+    "path": "data.bin",
+    "displayLanguage": "Other",
+    "nodeType": "react"
+  },
+  {
+    "path": "run.sh",
+    "displayLanguage": "Shell",
+    "nodeType": "react"
+  },
+  {
+    "path": "q.sql",
+    "displayLanguage": "SQL",
+    "nodeType": "react"
+  },
+  {
+    "path": "App.vue",
+    "displayLanguage": "Vue",
+    "nodeType": "react"
+  }
+]

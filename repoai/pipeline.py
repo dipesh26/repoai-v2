@@ -7,12 +7,13 @@ Nothing here uses AI. Everything is derived from the code, and every number can 
 """
 import os
 import platform
+import posixpath
 import time
 import zipfile
 from collections import Counter
 from datetime import datetime, timezone
 
-from . import github, graph, resolve
+from . import frontend_map, github, graph, resolve
 from .config import (LANG_BY_EXT, LOW_PRIORITY_DIRS, MAX_FILE_BYTES, PROGRESS_EVERY_S, SCHEMA,
                      ST_BUDGET, ST_LINK, ST_NOT_CODE, ST_NOT_IN_ARCHIVE, ST_PARSE_ERROR, ST_PARSED,
                      ST_TOO_LARGE, TIME_BUDGET_S, VERSION)
@@ -31,7 +32,7 @@ def priority(path):
     return (1 if low else 0, path.count("/"), path)
 
 
-def analyze(repo, ref="HEAD", budget_s=TIME_BUDGET_S, extractor=None, clock=time.perf_counter, router=None, ai_pins=None):
+def analyze(repo, ref="HEAD", budget_s=TIME_BUDGET_S, extractor=None, clock=time.perf_counter, router=None, ai_pins=None, emit="legacy"):
     t0 = clock()
     deadline = t0 + budget_s
     cpu0 = time.process_time()
@@ -44,6 +45,7 @@ def analyze(repo, ref="HEAD", budget_s=TIME_BUDGET_S, extractor=None, clock=time
         yield ev("stage", stage="resolving")
         t = clock()
         sha = github.resolve_sha(repo, ref)
+        meta = github.fetch_repo_meta(repo) if emit == "frontend" else {}
         timings["resolve_s"] = round(clock() - t, 2)
 
         yield ev("stage", stage="listing", commit=sha)
@@ -52,6 +54,8 @@ def analyze(repo, ref="HEAD", budget_s=TIME_BUDGET_S, extractor=None, clock=time
         timings["list_s"] = round(clock() - t, 2)
         blobs = [e for e in entries if e["type"] == "blob"]
         submodules = sum(1 for e in entries if e["type"] == "commit")
+        if not blobs:                          # empty means: no files in the list (never GitHub's `size` field)
+            raise github.GitHubError("empty_repo", "This repository has no files.")
         paths = sorted(e["path"] for e in blobs)
         idx = {p: i for i, p in enumerate(paths)}
         size_of = {e["path"]: e["size"] for e in blobs}
@@ -96,6 +100,16 @@ def analyze(repo, ref="HEAD", budget_s=TIME_BUDGET_S, extractor=None, clock=time
                 else:
                     cands.append(p)
             cands.sort(key=priority)
+            config_text = {}
+            for q in paths:
+                base = posixpath.basename(q)
+                is_cfg = (base == "package.json" or base == "jsconfig.json"
+                          or (base.startswith("tsconfig") and base.endswith(".json")) or q in frontend_map.ROOT_RAW)
+                if is_cfg and "node_modules/" not in q and q in members and size_of[q] <= 200_000 and len(config_text) < 600:
+                    try:
+                        config_text[q] = z.read(members[q]).decode("utf-8", "replace")
+                    except Exception:
+                        pass
             yield ev("reading_start", source_files=len(cands))
             last = clock()
             for n, p in enumerate(cands, 1):
@@ -120,8 +134,9 @@ def analyze(repo, ref="HEAD", budget_s=TIME_BUDGET_S, extractor=None, clock=time
 
         yield ev("stage", stage="linking")
         t = clock()
-        index = resolve.PathIndex(paths)
-        edges, ext_by_file, externals, stdlib, unresolved = resolve.link(index, facts, lang_of)
+        index = resolve.PathIndex(paths, config_text)
+        linked = resolve.link_detailed(index, facts, lang_of)
+        edges, ext_by_file, externals, stdlib, unresolved = linked.edges, linked.ext_by_file, linked.externals, linked.stdlib, linked.unresolved
         key_files = graph.rank_key_files(paths, edges)
         timings["link_s"] = round(clock() - t, 2)
 
@@ -191,29 +206,44 @@ def analyze(repo, ref="HEAD", budget_s=TIME_BUDGET_S, extractor=None, clock=time
         timings["total_s"] = round(clock() - t0, 2)
         timings["total_cpu_s"] = round(time.process_time() - cpu0, 2)
         result["timings"] = timings
-        yield ev("result", result=result)
-        if router is not None:
-            from .ai import tasks
-            t_ai = clock()
-            zr = zipfile.ZipFile(buf)
-            try:
-                def read(path):
-                    name = member_name.get(path)
-                    return zr.read(name) if name else None
+        zr = zipfile.ZipFile(buf) if (router is not None or emit == "frontend") else None
+        try:
+            def read(path):
+                name = member_name.get(path)
+                return zr.read(name) if name else None
 
-                ctx = {"repo": repo, "commit": sha, "paths": paths, "facts": facts, "lang_of": lang_of, "read": read,
-                       "index": RepoIndex.from_facts(paths, facts, edges, ext_by_file), "key_files": key_files,
-                       "languages": result["languages"], "top_dirs": result["top_dirs"], "external": result["external"],
-                       "unsupported": result["unsupported"]}
-                for e in tasks.run_ai(router, ctx, pins=ai_pins):
-                    kind = e.pop("event")
-                    yield ev(kind, **e)
-            except Exception as e:
-                yield ev("ai_error", message=f"The AI stage stopped ({type(e).__name__}). The structure above is complete.")
-            finally:
+            indeg = Counter(d for _, d in edges)
+            if emit == "frontend":
+                repo_obj = frontend_map.build_repo(
+                    repo=repo, sha=sha, meta=meta, paths=paths, sizes=size_of, status=status, edges=edges,
+                    ext_by_file=ext_by_file, externals=externals, key_files=key_files, unsupported=other,
+                    config_text=config_text, read=read, broken=linked.broken, notes=notes,
+                    partial=result["partial"], timings=timings, files_read=len(facts), parsers=info["parsers"])
+                yield ev("repo", repo=repo_obj)
+            else:
+                yield ev("result", result=result)
+            if router is not None:
+                from .ai import tasks
+                t_ai = clock()
+                try:
+                    ctx = {"repo": repo, "commit": sha, "paths": paths, "facts": facts, "lang_of": lang_of, "read": read,
+                           "index": RepoIndex.from_facts(paths, facts, edges, ext_by_file), "key_files": key_files,
+                           "languages": result["languages"], "top_dirs": result["top_dirs"], "external": result["external"],
+                           "unsupported": result["unsupported"]}
+                    readme_path = next((q for q in sorted(paths) if "/" not in q and q.lower().startswith("readme")), None)
+                    for e in tasks.run_ai(router, ctx, pins=ai_pins):
+                        kind = e.pop("event")
+                        if kind == "ai" and emit == "frontend":
+                            yield ev("insights", insights=frontend_map.insights_from_ai(e["ai"], paths, indeg, readme_path))
+                        else:
+                            yield ev(kind, **e)
+                except Exception as e:
+                    yield ev("ai_error", message=f"The AI stage stopped ({type(e).__name__}). The structure above is complete.")
+                timings["ai_s"] = round(clock() - t_ai, 2)
+                timings["total_with_ai_s"] = round(clock() - t0, 2)
+        finally:
+            if zr is not None:
                 zr.close()
-            timings["ai_s"] = round(clock() - t_ai, 2)
-            timings["total_with_ai_s"] = round(clock() - t0, 2)
         yield ev("done", timings=timings, partial=result["partial"])
     except github.GitHubError as e:
         yield ev("error", code=e.code, message=e.message)

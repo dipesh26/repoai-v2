@@ -50,6 +50,8 @@ RepoAI: paste a public GitHub link, get a verified overview, dependency map, fil
 42. Public overview chain starts with the two 500-a-day Lite models. The big 20-a-day models are kept for testing and evaluation (decision 31). Groq limits are learned from response headers (on 17 Dec gpt-oss-20b reported 100 requests a day, 1,000 on 14 Dec).
 43. Keys on Vercel: GEMINI_API_KEY now (marked sensitive). GROQ_API_KEY when chat is built. Upstash in milestone 6.
 
+44 to 53: see HANDOFF.md (frontend kept, backend is the only GitHub client, NDJSON streaming, Supabase stays, two Vercel projects with CORS, empty repo by file list, tsconfig and workspace resolution, cut order, local-folder sync pending).
+
 ## Milestones (my effort estimates, not promises)
 1 backend core and first page (by about 22 Dec). 2 AI layer. 3 real UI. Then 6 saved repos and capacity guard, 7 deploy hardening and Privacy and Terms (by about 26 Dec). Then 4 chat and 5 folder upload if on schedule (27 to 28 Dec; decide on 24 Dec). 8 evaluation mode. 9 rehearsal on college internet and submission pack (29 to 30 Dec).
 

@@ -42,6 +42,8 @@ def _open(url, accept="application/vnd.github+json", timeout=30):
 
 def _wrap(e):
     e.close()
+    if e.code == 409:
+        return GitHubError("empty_repo", "This repository has no files.")
     if e.code == 404:
         return GitHubError("not_found", "Repository or reference not found. It may be private or misspelled.")
     if e.code in (403, 429):
@@ -56,6 +58,8 @@ def resolve_sha(repo, ref):
     try:
         return _sha_for(repo, ref)
     except urllib.error.HTTPError as e:
+        if e.code == 409:                      # GitHub answers 409 for a repository with no commits
+            raise _wrap(e)
         if e.code in (404, 422) and ref == "HEAD":
             e.close()
             try:
@@ -82,12 +86,28 @@ def _sha_for(repo, ref):
     return sha
 
 
+def fetch_repo_meta(repo):
+    """Description, stars, forks, language, license, default branch. Never raises: returns {} on any problem."""
+    try:
+        with _open(f"{api_base()}/repos/{repo}") as r:
+            d = json.loads(r.read())
+        lic = d.get("license") or {}
+        return {"description": d.get("description") or "", "stars": d.get("stargazers_count"), "forks": d.get("forks_count"),
+                "language": d.get("language") or "", "license": lic.get("spdx_id") if isinstance(lic, dict) else None,
+                "default_branch": d.get("default_branch")}
+    except Exception:
+        return {}
+
+
 def fetch_tree(repo, sha):
     """Return (entries, truncated, response_bytes). Entries are files and submodules from the git list."""
     try:
         with _open(f"{api_base()}/repos/{repo}/git/trees/{sha}?recursive=1", timeout=60) as r:
             body = r.read()
     except urllib.error.HTTPError as e:
+        if e.code == 404:                      # a resolved commit with no tree: nothing to analyse
+            e.close()
+            raise GitHubError("empty_repo", "This repository has no files.")
         raise _wrap(e)
     except (urllib.error.URLError, TimeoutError) as e:
         raise GitHubError("network", f"Could not reach GitHub: {type(e).__name__}")

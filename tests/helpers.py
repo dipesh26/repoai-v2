@@ -11,8 +11,9 @@ SHA = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
 
 
 class MockGitHub:
-    def __init__(self, files, tree_only=(), symlinks=(), submodules=(), truncated=False, sha=SHA, repo="o/r"):
+    def __init__(self, files, tree_only=(), symlinks=(), submodules=(), truncated=False, sha=SHA, repo="o/r", empty=False, size_field=None):
         self.files, self.sha, self.repo, self.truncated = dict(files), sha, repo, truncated
+        self.empty, self.size_field = empty, size_field
         self.tree_only, self.symlinks, self.submodules = list(tree_only), list(symlinks), list(submodules)
         self.requests = []
         name = repo.split("/")[1]
@@ -45,12 +46,17 @@ class MockGitHub:
                 path = urllib.parse.unquote(self.path.split("?")[0])
                 outer.requests.append(path)
                 base = f"/repos/{outer.repo}"
+                if outer.empty and (path.startswith(base + "/commits/") or "/git/trees/" in path):
+                    return self._send(409, b'{"message":"Git Repository is empty."}')
                 if path.startswith(base + "/commits/"):
                     if "sha" in self.headers.get("Accept", ""):
                         return self._send(200, outer.sha.encode(), "text/plain")
                     return self._send(200, json.dumps({"sha": outer.sha}).encode())
                 if path == base:
-                    return self._send(200, json.dumps({"default_branch": "main"}).encode())
+                    return self._send(200, json.dumps({
+                        "default_branch": "main", "description": "A sample project", "stargazers_count": 5, "forks_count": 2,
+                        "language": "Python", "license": {"spdx_id": "MIT"},
+                        "size": 0 if outer.size_field is None else outer.size_field}).encode())
                 if path == f"{base}/git/trees/{outer.sha}":
                     return self._send(200, outer.tree)
                 if path == f"/{outer.repo}/archive/{outer.sha}.zip":

@@ -89,6 +89,33 @@ class ApiTests(unittest.TestCase):
         kinds = [json.loads(line)["event"] for line in r.text.splitlines() if line.strip()]
         self.assertNotIn("ai", kinds)
 
+    def test_repos_analyze_endpoint(self):
+        with sample() as m:
+            r = self.client.post("/api/repos/analyze", json={"url": "https://github.com/o/r", "ai": False})
+        events = [json.loads(line) for line in r.text.splitlines() if line.strip()]
+        kinds = [e["event"] for e in events]
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(kinds[0], "stage")
+        self.assertEqual(events[0]["stage"], "resolving_commit")
+        self.assertIn("repo", kinds)
+        self.assertEqual(kinds[-1], "done")
+        self.assertEqual(next(e for e in events if e["event"] == "repo")["repo"]["commitSha"], SHA)
+
+    def test_repos_analyze_rejects_bad_input_and_checks_the_key(self):
+        self.assertEqual(self.client.post("/api/repos/analyze", json={"url": "https://gitlab.com/o/r"}).status_code, 400)
+        self.assertEqual(self.client.post("/api/repos/analyze", json={}).status_code, 422)
+        os.environ["DEV_ACCESS_KEY"] = "k123"
+        self.assertEqual(self.client.post("/api/repos/analyze", json={"url": "o/r"}).status_code, 401)
+
+    def test_cors_allows_only_listed_origins(self):
+        ok = self.client.options("/api/repos/analyze", headers={"Origin": "http://localhost:8080",
+                                 "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "content-type,authorization"})
+        self.assertEqual(ok.status_code, 200)
+        self.assertEqual(ok.headers.get("access-control-allow-origin"), "http://localhost:8080")
+        bad = self.client.options("/api/repos/analyze", headers={"Origin": "https://evil.example",
+                                  "Access-Control-Request-Method": "POST"})
+        self.assertIsNone(bad.headers.get("access-control-allow-origin"))
+
     def test_analyze_once(self):
         with sample() as m:
             r = self.client.get("/api/analyze-once?repo=o/r")
