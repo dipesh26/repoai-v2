@@ -7,7 +7,7 @@ export const BACKEND_STAGE_LABELS: Record<string, string> = {
   parsing_imports: "Finding imports",
   building_graph: "Building the code map",
   describing_files: "Describing files",
-  writing_overview: "Writing the overview",
+  writing_overview: "Writing the summary",
 };
 
 export type BackendStreamMessage =

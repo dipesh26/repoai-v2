@@ -161,39 +161,166 @@ const Index = () => {
     };
 
     let openedSessionId: string | null = null;
+    let pendingRepo: AnalyzedRepo | null = null;
+    let summaryWaitTimer: number | null = null;
+    const clearSummaryWaitTimer = () => {
+      if (summaryWaitTimer !== null) {
+        window.clearTimeout(summaryWaitTimer);
+        summaryWaitTimer = null;
+      }
+    };
+
+    const openWorkspaceWithRepo = (readyRepo: AnalyzedRepo) => {
+      if (controller.signal.aborted || openedSessionId) return;
+      clearSummaryWaitTimer();
+      clearLoadingDelayTimer();
+      setIsCompleting(true);
+      openedSessionId = openRepoSession(readyRepo, targetTab);
+      setViewMode("workspace");
+      setIsLoading(false);
+      setIsCompleting(false);
+      setCurrentProgressStep(null);
+      setLoadingStartedAt(null);
+      toast.success(`Indexed ${readyRepo.fullName} (${readyRepo.totalFiles} files)`);
+    };
+
     try {
-      const repo = isFolder
-        ? await analyzeLocalFiles(files!, handleProgress)
-        : await analyzeGitHubRepo(input, controller.signal, handleProgress, {
-            onRepoReady: (readyRepo) => {
-              if (controller.signal.aborted) return;
-              clearLoadingDelayTimer();
-              setIsCompleting(true);
-              openedSessionId = openRepoSession(readyRepo, targetTab);
-              setViewMode("workspace");
-              setIsLoading(false);
-              setIsCompleting(false);
-              setCurrentProgressStep(null);
-              setLoadingStartedAt(null);
-              toast.success(`Indexed ${readyRepo.fullName} (${readyRepo.totalFiles} files)`);
-            },
-            onInsights: (insights) => {
-              if (controller.signal.aborted || !openedSessionId) return;
+      let repo: AnalyzedRepo;
+      if (isFolder) {
+        const localRepo = await analyzeLocalFiles(files!, handleProgress);
+        if (controller.signal.aborted) {
+          clearSummaryWaitTimer();
+          return;
+        }
+        setCurrentProgressStep({
+          stage: "writing_overview",
+          status: "running",
+          label: "Writing the summary",
+        });
+
+        const summaryController = new AbortController();
+        const onModalCancel = () => summaryController.abort();
+        controller.signal.addEventListener("abort", onModalCancel, { once: true });
+
+        const readmeEvidence =
+          localRepo.files.find((f) => f.name.toLowerCase() === "readme.md")?.path ||
+          localRepo.files[0]?.path ||
+          "repository";
+
+        const summaryPromise = generateLocalFolderSummary(localRepo, summaryController.signal)
+          .then((result) => {
+            const nextInsights = {
+              ...(localRepo.insights || { claims: [], folderDescriptions: {}, modelLabel: "" }),
+              summary: result.summary,
+              claims: result.summary.map((s) => ({
+                text: `${s.title}: ${s.items.join(" ")}`,
+                evidence: readmeEvidence,
+              })),
+              modelLabel: "",
+              ...(!localRepo.hasReadme && result.readme ? { generatedReadme: result.readme } : {}),
+            };
+            if (openedSessionId) {
+              updateSessionRepo(openedSessionId, (prev) => ({
+                ...prev,
+                insights: nextInsights,
+                insightsError: undefined,
+              }));
+              return localRepo;
+            }
+            return { ...localRepo, insights: nextInsights, insightsError: undefined };
+          })
+          .catch((err) => {
+            if (controller.signal.aborted || (err instanceof DOMException && err.name === "AbortError")) {
+              throw err;
+            }
+            const message =
+              err instanceof Error && err.message
+                ? err.message
+                : "Summary could not be generated. Try again shortly.";
+            if (openedSessionId) {
+              updateSessionRepo(openedSessionId, (prev) => ({
+                ...prev,
+                insightsError: message,
+              }));
+              return localRepo;
+            }
+            return { ...localRepo, insightsError: message };
+          });
+
+        const timedOutRepo = await new Promise<AnalyzedRepo | null>((resolve, reject) => {
+          summaryWaitTimer = window.setTimeout(() => {
+            controller.signal.removeEventListener("abort", onModalCancel);
+            resolve(null);
+          }, 60_000);
+
+          const onAbortWait = () => {
+            clearSummaryWaitTimer();
+            reject(new DOMException("Aborted", "AbortError"));
+          };
+          controller.signal.addEventListener("abort", onAbortWait, { once: true });
+
+          summaryPromise
+            .then((resolvedRepo) => {
+              clearSummaryWaitTimer();
+              controller.signal.removeEventListener("abort", onAbortWait);
+              controller.signal.removeEventListener("abort", onModalCancel);
+              resolve(resolvedRepo);
+            })
+            .catch((err) => {
+              clearSummaryWaitTimer();
+              controller.signal.removeEventListener("abort", onAbortWait);
+              controller.signal.removeEventListener("abort", onModalCancel);
+              reject(err);
+            });
+        });
+
+        repo = timedOutRepo ?? localRepo;
+        openWorkspaceWithRepo(repo);
+      } else {
+        repo = await analyzeGitHubRepo(input, controller.signal, handleProgress, {
+          onRepoReady: (readyRepo) => {
+            if (controller.signal.aborted) return;
+            pendingRepo = readyRepo;
+            setCurrentProgressStep({
+              stage: "writing_overview",
+              status: "running",
+              label: "Writing the summary",
+            });
+            summaryWaitTimer = window.setTimeout(() => {
+              if (pendingRepo && !openedSessionId && !controller.signal.aborted) {
+                openWorkspaceWithRepo(pendingRepo);
+              }
+            }, 60_000);
+          },
+          onInsights: (insights) => {
+            if (controller.signal.aborted) return;
+            if (openedSessionId) {
               updateSessionRepo(openedSessionId, (prev) => ({
                 ...prev,
                 insights,
                 insightsError: undefined,
               }));
-            },
-            onInsightsError: (message) => {
-              if (controller.signal.aborted || !openedSessionId) return;
+            } else if (pendingRepo) {
+              pendingRepo = { ...pendingRepo, insights, insightsError: undefined };
+              openWorkspaceWithRepo(pendingRepo);
+            }
+          },
+          onInsightsError: (message) => {
+            if (controller.signal.aborted) return;
+            if (openedSessionId) {
               updateSessionRepo(openedSessionId, (prev) => ({
                 ...prev,
                 insightsError: message,
               }));
-            },
-          });
+            } else if (pendingRepo) {
+              pendingRepo = { ...pendingRepo, insightsError: message };
+              openWorkspaceWithRepo(pendingRepo);
+            }
+          },
+        });
+      }
 
+      clearSummaryWaitTimer();
       if (controller.signal.aborted) return;
       if (openedSessionId) {
         updateSessionRepo(openedSessionId, (prev) => ({
@@ -202,52 +329,11 @@ const Index = () => {
           analysisDurationMs: repo.analysisDurationMs,
         }));
       } else {
-        clearLoadingDelayTimer();
-        setIsCompleting(true);
-        const newSessionId = openRepoSession(repo, targetTab);
-        setViewMode("workspace");
-        setIsLoading(false);
-        setIsCompleting(false);
-        setCurrentProgressStep(null);
-        setLoadingStartedAt(null);
-        toast.success(`Indexed ${repo.fullName} (${repo.totalFiles} files)`);
-
-        if (repo.source === "local") {
-          void generateLocalFolderSummary(repo)
-            .then((result) => {
-              const readmeEvidence =
-                repo.files.find((f) => f.name.toLowerCase() === "readme.md")?.path ||
-                repo.files[0]?.path ||
-                "repository";
-              updateSessionRepo(newSessionId, (prev) => ({
-                ...prev,
-                insights: {
-                  ...(prev.insights || { claims: [], folderDescriptions: {}, modelLabel: "" }),
-                  summary: result.summary,
-                  claims: result.summary.map((s) => ({
-                    text: `${s.title}: ${s.items.join(" ")}`,
-                    evidence: readmeEvidence,
-                  })),
-                  modelLabel: "",
-                  ...(!prev.hasReadme && result.readme ? { generatedReadme: result.readme } : {}),
-                },
-                insightsError: undefined,
-              }));
-            })
-            .catch((err) => {
-              const message =
-                err instanceof Error && err.message
-                  ? err.message
-                  : "Summary could not be generated. Try again shortly.";
-              updateSessionRepo(newSessionId, (prev) => ({
-                ...prev,
-                insightsError: message,
-              }));
-            });
-        }
+        openWorkspaceWithRepo(repo);
       }
       analyzeAbortRef.current = null;
     } catch (err) {
+      clearSummaryWaitTimer();
       clearLoadingDelayTimer();
       setIsCompleting(false);
       if (controller.signal.aborted || (err instanceof DOMException && err.name === "AbortError")) {
