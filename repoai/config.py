@@ -6,7 +6,7 @@ SCHEMA = 1
 MAX_FILE_BYTES = 256 * 1024      # larger code files are listed but not read
 TIME_BUDGET_S = 150.0            # download plus read budget; after it, analysis is partial (leaves room for AI under 300 s)
 PROGRESS_EVERY_S = 1.5           # minimum seconds between progress events
-CACHE_VERSION = "5"              # raise this whenever a change alters analysis results
+CACHE_VERSION = "6"              # raise this whenever a change alters analysis results
 CACHE_TTL_S = 7 * 24 * 3600
 LOCK_TTL_S = 120
 BUSY_RETRY_S = 20
@@ -19,6 +19,10 @@ LOCAL_SUMMARY_FILES = 12         # files a browser may send to summarise a local
 LOCAL_SUMMARY_PER_HOUR = 20
 LOCAL_FILE_CHARS = 100_000       # most text accepted for one file sent from a local folder
 CHAT_CITE_LINES = 60             # a citation may not span more lines than this
+
+BIG_REPO_FILES = 1500            # above this many code files, third-party copies and test data are not read
+NOT_OUR_CODE = {"vendor", "third_party", "node_modules"}
+TEST_DATA = {"fixtures", "__fixtures__", "testdata"}
 
 KEY_FILES = 30                   # how many key files the ranking returns
 MAX_SYMBOLS_PER_FILE = 200
@@ -54,7 +58,7 @@ LOW_PRIORITY_DIRS = {"tests", "test", "__tests__", "spec", "docs", "doc", "examp
                      "benchmarks", "benchmark", "fixtures", "vendor", "third_party"}
 
 # status codes for each file in the result
-ST_NOT_CODE, ST_PARSED, ST_TOO_LARGE, ST_NOT_IN_ARCHIVE, ST_PARSE_ERROR, ST_BUDGET, ST_LINK = 0, 1, 2, 3, 4, 5, 6
+ST_NOT_CODE, ST_PARSED, ST_TOO_LARGE, ST_NOT_IN_ARCHIVE, ST_PARSE_ERROR, ST_BUDGET, ST_LINK, ST_SKIPPED = 0, 1, 2, 3, 4, 5, 6, 7
 
 # Common code extensions in languages RepoAI does not read yet. Used only to tell the user what was left out.
 OTHER_LANGS = {

@@ -1,5 +1,6 @@
 """Go reading and linking, and what is (not) claimed about very small repositories."""
 import unittest
+from unittest import mock
 
 from repoai import frontend_map, pipeline, techdebt
 from repoai.extract import Extractor
@@ -81,3 +82,23 @@ class SmallRepo(unittest.TestCase):
     def test_code_without_tests_is_still_reported(self):
         items, _ = techdebt.build_items(["main.py"], {"main.py": 1}, set(), {}, {})
         self.assertEqual([i["id"] for i in items], ["td-no-tests"])
+
+
+class FasterReading(unittest.TestCase):
+    def test_go_head_parse_matches_the_full_parse(self):
+        extractor = Extractor()
+        source = (b'package a\n\nimport (\n\t"x/y" // (note)\n)\n\nfunc F() {\n\ts := `\nimport "fake/one"\n`\n}\n')
+        facts = extractor.extract("go", source)
+        self.assertEqual([i.module for i in facts.imports], ["x/y"])
+        self.assertEqual([(s.name, s.line) for s in facts.symbols], [("F", 7)])
+        commented = b'package a\n/*\nfunc old()\n*/\nimport "x/z"\nfunc G() {}\n'
+        self.assertEqual([i.module for i in extractor.extract("go", commented).imports], ["x/z"])
+
+    def test_big_repositories_skip_vendor_and_test_data(self):
+        files = {"go.mod": b"module m\n", "a.go": b"package a\n", "vendor/x/x.go": b"package x\n",
+                 "p/testdata/t.go": b"package t\n"}
+        with mock.patch.object(pipeline, "BIG_REPO_FILES", 2), MockGitHub(files) as m:
+            events = list(pipeline.analyze("o/r", "HEAD", emit="frontend"))
+        repo = next(e for e in events if e["event"] == "repo")["repo"]
+        self.assertEqual(repo["analysis"]["filesRead"], 1)
+        self.assertTrue(any("not read" in n for n in repo["analysis"]["notes"]))

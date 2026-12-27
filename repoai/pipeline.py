@@ -14,15 +14,16 @@ from collections import Counter
 from datetime import datetime, timezone
 
 from . import frontend_map, github, graph, resolve
+from .config import BIG_REPO_FILES, NOT_OUR_CODE, TEST_DATA
 from .config import (LANG_BY_EXT, LOW_PRIORITY_DIRS, MAX_FILE_BYTES, MIN_FILES_FOR_AI, PROGRESS_EVERY_S, SCHEMA,
-                     ST_BUDGET, ST_LINK, ST_NOT_CODE, ST_NOT_IN_ARCHIVE, ST_PARSE_ERROR, ST_PARSED,
+                     ST_BUDGET, ST_LINK, ST_NOT_CODE, ST_NOT_IN_ARCHIVE, ST_PARSE_ERROR, ST_PARSED, ST_SKIPPED,
                      ST_TOO_LARGE, TIME_BUDGET_S, VERSION)
 from .extract import Extractor
 from .verify import RepoIndex, encode_symbol
 
 STATUS_NAMES = {ST_NOT_CODE: "not_code", ST_PARSED: "read", ST_TOO_LARGE: "too_large",
                 ST_NOT_IN_ARCHIVE: "not_in_archive", ST_PARSE_ERROR: "parse_error",
-                ST_BUDGET: "skipped_time_budget", ST_LINK: "symlink"}
+                ST_BUDGET: "skipped_time_budget", ST_LINK: "symlink", ST_SKIPPED: "not_needed"}
 
 
 def priority(path):
@@ -99,6 +100,12 @@ def analyze(repo, ref="HEAD", budget_s=TIME_BUDGET_S, extractor=None, clock=time
                     status[i] = ST_NOT_IN_ARCHIVE
                 else:
                     cands.append(p)
+            if len(cands) > BIG_REPO_FILES:
+                unwanted = NOT_OUR_CODE | TEST_DATA
+                skipped = {p for p in cands if unwanted & set(p.split("/")[:-1])}
+                for p in skipped:
+                    status[idx[p]] = ST_SKIPPED
+                cands = [p for p in cands if p not in skipped]
             cands.sort(key=priority)
             config_text = {}
             for q in paths:
@@ -111,6 +118,7 @@ def analyze(repo, ref="HEAD", budget_s=TIME_BUDGET_S, extractor=None, clock=time
                     except Exception:
                         pass
             yield ev("reading_start", source_files=len(cands))
+            quick = len(cands) > BIG_REPO_FILES
             last = clock()
             for n, p in enumerate(cands, 1):
                 if clock() > deadline:
@@ -119,7 +127,7 @@ def analyze(repo, ref="HEAD", budget_s=TIME_BUDGET_S, extractor=None, clock=time
                     budget_hit = True
                     break
                 try:
-                    f = extractor.extract(lang_of[p], z.read(members[p]))
+                    f = extractor.extract(lang_of[p], z.read(members[p]), **({"quick": True} if quick else {}))
                 except Exception:
                     status[idx[p]] = ST_PARSE_ERROR
                     continue
@@ -154,6 +162,9 @@ def analyze(repo, ref="HEAD", budget_s=TIME_BUDGET_S, extractor=None, clock=time
                          "(usually files the repository excludes from archives). They count as existing, but their contents were not read.")
         if counts.get("too_large"):
             notes.append(f"{counts['too_large']} code files over {MAX_FILE_BYTES // 1024} KB were listed but not read.")
+        if counts.get("not_needed"):
+            notes.append(f"{counts['not_needed']:,} files of third-party copies and test data are listed but not read, "
+                         "to keep large repositories fast.")
         if submodules:
             notes.append(f"{submodules} submodules are listed but not followed.")
         if syntax_errors:

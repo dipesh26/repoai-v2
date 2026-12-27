@@ -314,6 +314,55 @@ def _go_ts(root):
     return Facts(imports, symbols[:MAX_SYMBOLS_PER_FILE])
 
 
+_GO_FIRST_DECL = re.compile(rb"^(?:func|type|var|const)\b", re.M)
+
+
+def _go_fast(backend, data):
+    """Go requires imports before any declaration, so only the top of the file needs the exact parser.
+    Top-level names are read by pattern (gofmt puts them at the start of a line). None: parse the whole file."""
+    cut = _GO_FIRST_DECL.search(data)
+    if not cut:
+        return None
+    head = backend.extract("go", data[: cut.start()])
+    if head.syntax_error:                      # e.g. the cut fell inside a comment
+        return None
+    text = data.decode("utf-8", "replace")
+    symbols, line, at = [], 1, 0
+    for m in sorted((m for kind, rx in _GO_SYMBOLS for m in rx.finditer(text)), key=lambda m: m.start()):
+        line, at = line + text.count("\n", at, m.start()), m.start()
+        kind = "type" if m.group(0).startswith("type") else "method" if "(" in m.group(0) else "function"
+        symbols.append(Symbol(m.group(1), kind, line))
+    return Facts(head.imports, symbols[:MAX_SYMBOLS_PER_FILE], False, text.count("\n") + 1)
+
+
+_JS_TOP = [(kind, re.compile(rx.pattern.replace("^[ \\t]*", "^"), re.M)) for kind, rx in _JS_SYMBOLS]
+_JS_NOISE = re.compile(r"""//[^\n]*|/\*.*?(?:\*/|\Z)|'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*(?:`|\Z)""", re.S)
+
+
+def _js_fast(data):
+    """Imports by pattern, accepted only when none of them starts inside a comment or a multi-line string.
+    None: something is doubtful, so the exact parser must read the file."""
+    text = data.decode("utf-8", "replace")
+    found = list(_JS_IMPORT.finditer(text))
+    if found:
+        last = found[-1].start()
+        inside = []
+        for m in _JS_NOISE.finditer(text):
+            if m.start() > last:
+                break
+            if "\n" in m.group(0):
+                inside.append(m.span())
+        if any(a < f.start() < b for f in found for a, b in inside):
+            return None
+    imports, line, at = [], 1, 0
+    for m in found:
+        line, at = line + text.count("\n", at, m.start()), m.start()
+        imports.append(ImportRef(m.group(2), 0, (), line))
+    symbols = [Symbol(m.group(1), kind, text.count("\n", 0, m.start()) + 1) for kind, rx in _JS_TOP for m in rx.finditer(text)]
+    symbols.sort(key=lambda s: s.line)
+    return Facts(imports, symbols[:MAX_SYMBOLS_PER_FILE], False, text.count("\n") + 1)
+
+
 # ---------------------------------------------------------------- selector
 class Extractor:
     """Uses tree-sitter where it works and the fallback everywhere else."""
@@ -329,9 +378,17 @@ class Extractor:
     def backend_for(self, lang):
         return "tree-sitter" if self.ts and self.ts.supports(lang) else "fallback"
 
-    def extract(self, lang, data):
+    def extract(self, lang, data, quick=False):
+        if quick and lang in ("javascript", "typescript", "tsx"):
+            fast = _js_fast(data)
+            if fast:
+                return fast
         if self.ts and self.ts.supports(lang):
             try:
+                if lang == "go":
+                    fast = _go_fast(self.ts, data)
+                    if fast:
+                        return fast
                 return self.ts.extract(lang, data)
             except Exception:
                 self.ts_file_errors += 1
