@@ -4,7 +4,7 @@ VERSION = "0.1.0"
 SCHEMA = 1
 
 MAX_FILE_BYTES = 256 * 1024      # larger code files are listed but not read
-TIME_BUDGET_S = 40.0             # download plus read budget; after it, analysis is partial
+TIME_BUDGET_S = 150.0            # download plus read budget; after it, analysis is partial (leaves room for AI under 300 s)
 PROGRESS_EVERY_S = 1.5           # minimum seconds between progress events
 CACHE_VERSION = "2"              # raise this whenever a change alters analysis results
 CACHE_TTL_S = 7 * 24 * 3600

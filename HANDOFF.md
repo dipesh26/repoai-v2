@@ -29,6 +29,8 @@ Step 2 (26 Dec): code written in `repoai/gate.py`; 161 tests pass with fakes (Gi
 
 Step 3a (26 Dec): Go is read and linked (go.mod modules and local replace; one main file per package). Fewer than 3 readable files: no AI overview. The AI `purpose` is no longer a claim; a component made only of documents is dropped; "no tests" only when there is code. CACHE_VERSION 2. 167 tests pass. Kubernetes in the build sandbox (not Vercel, one run): 32,133 files, 18,356 read, 21 s. Still to do: 3b longer time budgets, 3c saved results.
 
+Kubernetes live on Vercel (27 Dec, one run, AI off): 44.2 s end to end, 18,356 of 32,133 files read, not partial. Time budget raised from 40 s to 150 s (not yet run live).
+
 Order: 1 connect frontend, 2 limits/cache/Supabase check, 3 Go + longer budgets + saved results, 4 chat (+ AI split, verify endpoint), 5 C/C++ then Linux and TensorFlow, 6 other languages. Demo 31 Dec, freeze 28 Dec.
 
 Not done: browser test of the new frontend and CORS, Go/C/C++, longer budgets, saved results, cache, limits, chat, AI split, verify endpoint. The AI `purpose` text is not verified. 936 React files had syntax errors.
