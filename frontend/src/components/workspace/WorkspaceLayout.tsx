@@ -479,6 +479,7 @@ export const WorkspaceLayout = ({
                 repo={repo}
                 activeTab={activeSession.activeArtifact}
                 onTabChange={onSetArtifactTab}
+                onUpdateRepo={(updated) => onUpdateRepo?.(activeSession.id, () => updated)}
                 fileTarget={fileTarget}
                 onNodeAction={(nodeId, action) => {
                   setMobileView("chat");
@@ -518,6 +519,7 @@ export const WorkspaceLayout = ({
                       activeTab={activeSession.activeArtifact}
                       onTabChange={onSetArtifactTab}
                       onClose={() => setArtifactOpen(false)}
+                      onUpdateRepo={(updated) => onUpdateRepo?.(activeSession.id, () => updated)}
                       fileTarget={fileTarget}
                       onNodeAction={(nodeId, action) => onTriggerFilePrompt(nodeId, action)}
                       onToggleTechDebt={(debtId) => onToggleTechDebt(activeSession.id, debtId)}

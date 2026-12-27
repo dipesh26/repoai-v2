@@ -122,6 +122,13 @@ function mergeSessions(
   local: WorkspaceSession[],
   deletedIds: Set<string> = new Set()
 ): { merged: WorkspaceSession[]; localOnly: WorkspaceSession[]; evicted: WorkspaceSession[] } {
+  const localById = new Map<string, WorkspaceSession>();
+  for (const s of local) {
+    if (!deletedIds.has(s.id)) {
+      localById.set(s.id, s);
+    }
+  }
+
   const seenIds = new Set<string>();
   const seenRepos = new Set<string>();
   const combined: WorkspaceSession[] = [];
@@ -130,7 +137,21 @@ function mergeSessions(
     if (deletedIds.has(s.id)) continue;
     seenIds.add(s.id);
     if (s.repo?.fullName) seenRepos.add(s.repo.fullName.toLowerCase());
-    combined.push(s);
+    const localMatch = localById.get(s.id);
+    const localHasContent = localMatch?.repo?.files?.some(
+      (f) => typeof f.content === "string" && f.content.length > 0
+    );
+    if (localMatch && localHasContent) {
+      combined.push({
+        ...s,
+        repo: {
+          ...s.repo,
+          files: localMatch.repo.files,
+        },
+      });
+    } else {
+      combined.push(s);
+    }
   }
 
   const localOnly: WorkspaceSession[] = [];

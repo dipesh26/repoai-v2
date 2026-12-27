@@ -72,7 +72,7 @@ const WORKFLOW_STEPS = [
 const FAQ_ITEMS = [
   {
     q: "Where are my API keys, chats, and account data stored?",
-    a: "Local folder parsing runs 100% in your browser. Optional OpenAI/Gemini API keys and signed-in workspace sessions are stored locally in your browser's localStorage (guest sessions use sessionStorage).",
+    a: "Local folder parsing runs in your browser, while selected non-secret files are sent to the RepoAI server (and Groq or Google) for summaries and chat. Optional OpenAI/Gemini API keys and signed-in workspace sessions are stored locally in your browser's localStorage (guest sessions use sessionStorage).",
   },
   {
     q: "Why did a GitHub repository fail to load?",

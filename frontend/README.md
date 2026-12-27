@@ -8,7 +8,7 @@ For developers: see [FRONTEND_GUIDE.md](FRONTEND_GUIDE.md) for internal architec
 
 ### Summary
 - Displays repository name, default branch, short commit SHA, and star count (for GitHub repos).
-- For GitHub repos, displays server-generated AI overview claims and folder descriptions (`insights`) plus `repo.analysis.notes` (or `"AI overview unavailable"` if AI fails). For local folders or own-key mode, generates insights using built-in rules or a user-supplied AI key.
+- For GitHub repos, renders structured `insights.summary` sections (headings with bullet lists or paragraphs and inline code) when provided by the server, or `claims`, plus `repo.analysis.notes` (or `"AI overview unavailable"` if AI fails). For local folders, displays facts computed from the files (counts, languages, folders, dependencies) without repeating README text.
 - Computes file count, main language, dependency count, tech debt count, a percentage language bar, top-level folder counts, "Start here" entry files, and top imported packages.
 
 ### Code Map
@@ -35,18 +35,18 @@ For developers: see [FRONTEND_GUIDE.md](FRONTEND_GUIDE.md) for internal architec
 - Fetches GitHub file contents on demand from `raw.githubusercontent.com` at the analyzed `commitSha` with per-segment URI encoding.
 
 ### Chat
-- Streams answers in a split-pane chat with `Copy`, `Regenerate`, `Stop`, quick-start prompts, and `@` file attachment autocomplete (supporting `[id]`, `(group)`, `+`, and spaces).
-- Uses either `RepoAI AI` (default, with automatic local fallback when no backend is connected) or `Use your own key (optional)` (OpenAI, Google Gemini, Groq).
-- When own-key mode fails, provider errors are shown inline with a `"Switch to RepoAI AI"` button instead of falling back silently.
-- Note: The "Thought process" panel shows fixed template steps rather than real model reasoning. External AI calls do not currently send prior chat history or full file contents.
+- Connects GitHub repositories to `POST {VITE_API_BASE_URL}/api/chat` and local folders to `POST {VITE_API_BASE_URL}/api/chat/local` via NDJSON streaming (`thinking`, `token`, `citation`, `check`, `done`, `error`), sending the last 8 conversation turns and optional `@` file attachment.
+- Shows real server `thinking` steps, clickable `filename:start-end` citation chips (full path on hover) that open the `Files` tab at the cited lines, `not_indexed` re-analyze retry, and HTTP `429` `retryAfterS` handling.
+- For local folders, asks for explicit consent (`Allow` / `Cancel`) before sending up to 5 scored non-sensitive text files (`<= 100,000` chars, skipping `.env*` except examples, `*.pem`, `*.key`, and key/secret patterns), keeps file contents in memory only, and shows `"Upload the folder again to chat"` after a page reload.
+- Uses RepoAI server AI for chat even when an own key is saved in Settings.
 
 ### Accounts and History
-- Supports Guest sessions (`sessionStorage`, merged into the account on sign-in) and signed-in accounts via Supabase Auth (Email/Password with Forgot Password reset, Google OAuth, GitHub OAuth) with cross-browser workspace sync.
+- Supports Guest sessions (`sessionStorage`, merged into the account on sign-in) and signed-in accounts via Supabase Auth (Email/Password with Forgot Password reset, Google OAuth, GitHub OAuth) with cross-browser workspace sync (preserving in-memory local folder file contents during session merges).
 - Sidebar groups workspaces into `Pinned` and `Recents` (capped at 15 sessions, preserving pinned) with search, pin/unpin, and cross-device delete tombstones.
 - Logging out revokes the Supabase session (`POST /auth/v1/logout`) and clears local auth tokens.
 
 ### Settings
-- Switches between `RepoAI AI` (default) and `Use your own key (optional)` (`OpenAI`, `Google Gemini`, `Groq`) with masked saved key, `"Remember on this device"` storage toggle (`sessionStorage` by default, `localStorage` when checked), automatic chat model selection on `Test key`, `Save` gated on a passing `Test key` (`"Key works"`), and `Delete key` confirmation popup.
+- Switches between `RepoAI AI` (default) and `Use your own key (optional)` (`OpenAI`, `Google Gemini`, `Groq`) with masked saved key, `"Remember on this device"` storage toggle (`sessionStorage` by default, `localStorage` when checked), automatic chat model selection on `Test key`, `Save` gated on a passing `Test key` (`"Key works"`), `Delete key` confirmation popup, and a note that own keys are not used for chat yet.
 
 ### Command Palette
 - Opened with `Ctrl+K` / `Cmd+K` or header buttons to jump between Artifact tabs, the first 12 files, recent workspaces, sample repositories, themes, and AI settings.
@@ -55,7 +55,7 @@ For developers: see [FRONTEND_GUIDE.md](FRONTEND_GUIDE.md) for internal architec
 - Supports `System`, `Light`, and `Dark` themes, saved in `localStorage`.
 
 ### Not Finished Yet
-- **Backend Chat**: GitHub repository indexing and overview insights run on the backend (`POST /api/repos/analyze`), while Chat (`POST /api/chat`) is still using browser BYOK / local fallback until backend chat is connected.
+- **Own-key chat**: Own-key mode in Settings is not used for chat yet; chat always uses RepoAI server AI.
 - **Private GitHub repositories**: Not supported; only public repositories and local folders work.
 
 ## How It Works
@@ -63,8 +63,8 @@ For developers: see [FRONTEND_GUIDE.md](FRONTEND_GUIDE.md) for internal architec
 1. Paste a public GitHub repository URL, click one of the `Try:` sample buttons, or upload a local folder.
 2. If analysis takes longer than 400 ms, a compact progress modal displays the real current step, live file counts, and elapsed time (with `Cancel` to abort in-flight requests, or `Retry`/`Close` on errors).
 3. For GitHub URLs, the frontend calls `POST {VITE_API_BASE_URL}/api/repos/analyze` and reads an NDJSON stream (`stage`, `progress`, `repo`, `insights`, `insights_error`, `done`, `error`). As soon as the `repo` event arrives, the browser hydrates `dependencies`, `packageJson`, `setupInfo`, `artifacts.setup`, and `artifacts.summarize` from `repo.rawFiles` and opens the workspace while AI `insights` stream in.
-4. For local folders, the browser reads and analyzes files directly using the browser `File` API without uploading them to any server.
-5. **Where AI is used**: Server AI (default for GitHub repos) or an external API key (OpenAI, Gemini, or Groq in Settings) for generating the `Summary` tab's overview/folder descriptions and answering `Chat` messages.
+4. For local folders, the browser reads and analyzes files directly using the browser `File` API; chat sends up to 5 non-sensitive text files to `POST {VITE_API_BASE_URL}/api/chat/local` only after explicit user consent.
+5. **Where AI is used**: Server AI for `Summary` overview/insights (or an optional external API key in Settings for overview insights) and server AI for `Chat` (`POST /api/chat` and `POST /api/chat/local`).
 6. **Where AI is not used**: File indexing, language breakdown, dependency parsing, setup guide extraction, tech debt checks, and Code Map layout all run deterministically.
 
 ## Tech Stack
@@ -167,7 +167,7 @@ npm run lint     # Runs ESLint
 
 ## Privacy
 
-- **Uploaded local folders**: Processed 100% in the browser via the File API; source files are not uploaded to a RepoAI backend.
+- **Uploaded local folders**: Parsed in the browser via the File API; up to 12 selected non-secret files are sent to the RepoAI server (and Groq or Google) for the summary and README, and up to 5 per chat question. Secret files (`.env*`, `*.pem`, `*.key`, and files containing keys) are never sent.
 - **Browser storage**: Theme, AI provider settings/API keys, auth tokens, fallback local accounts, and cached workspace sessions are stored in `localStorage` (or `sessionStorage` for guest sessions).
 - **Supabase storage**: When signed in, your email, name/avatar metadata, and up to 15 trimmed workspace sessions (repo metadata, up to 150 file paths without file contents, and chat messages) are stored in Supabase.
 - **Log out**: Clears the active user and Supabase tokens from `localStorage` in the current browser. It does not delete your Supabase account or saved sessions.

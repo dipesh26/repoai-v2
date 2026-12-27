@@ -18,7 +18,7 @@ const pillars = [
     icon: ShieldCheck,
     title: "Privacy-First & BYOK Ready",
     description:
-      "Local folder parsing runs 100% in your browser. Optional OpenAI or Gemini keys stay strictly in localStorage.",
+      "Local folders are parsed in your browser, with selected non-secret files sent to the RepoAI server (and Groq or Google) for summaries and chat. Optional OpenAI or Gemini keys stay strictly in localStorage.",
   },
   {
     icon: Network,
@@ -51,7 +51,7 @@ const INSPECTOR_CONTENT: Record<
       {
         icon: FolderOpen,
         title: "Local Project Folders",
-        detail: "Reads files directly in-browser via File API — zero server uploads required.",
+        detail: "Reads files in-browser via the File API and sends selected non-secret files to the RepoAI server for AI summaries and chat.",
       },
     ],
   },

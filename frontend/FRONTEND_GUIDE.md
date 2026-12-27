@@ -3,6 +3,7 @@
 This document describes the **actual implemented frontend** of RepoAI as read directly from the source code. Everything here reflects the exact files, functions, types, requests, and UI behaviors currently in the repository.
 
 ## Change log
+- **2026-12-27**: Connected GitHub chat to `POST /api/chat` and local folder chat to `POST /api/chat/local` NDJSON streams (`thinking`, `token`, `citation`, `check`, `done`, `error`), removed fixed template steps and `"Basic mode"` labels, added `not_indexed` re-analyze retry and HTTP 429 `retryAfterS` handling, added clickable `filename:start-end` citation buttons (merged/deduped, full path on hover, opening `Files` tab at cited lines), added local folder consent dialog + secret filtering + 5-file scoring + `"Upload the folder again to chat"` reload guard, preserved in-memory local `repo.files` content in `mergeSessions`, updated Summary tab to render `insights.summary` sections with inline `<code>` and no model/AI label, made local folder `"What it is"` file-facts only, and added Settings own-key chat notice (`src/lib/aiClient.ts`, `src/components/workspace/WorkspaceChat.tsx`, `src/components/workspace/WorkspaceLayout.tsx`, `src/components/workspace/ArtifactPane.tsx`, `src/components/workspace/SettingsModal.tsx`, `src/hooks/useWorkspaceStore.ts`, `src/pages/Index.tsx`; Change log, Sections 1, 4, 5, 7, 8).
 - **2026-12-26**: Connected GitHub repository analysis to `POST /api/repos/analyze` NDJSON stream (`analyzeGitHubRepo`, `createBackendProgressMapper`), gated `x-access-key` behind `import.meta.env.DEV`, hydrated browser-computed fields (`dependencies`, `packageJson`, `setupInfo`, `artifacts.setup`, `artifacts.summarize`) from `rawFiles`, opened workspace on `repo` event and updated `insights` / `insightsError` (`"AI overview unavailable"`) in-stream without rendering `insights.purpose` or `"Basic mode"`, restricted `fetchGitHubFileContent` to `commitSha`, restricted GitHub Tech Debt checks list to `repo.techDebtChecks`, displayed `repo.analysis.notes`, stripped `rawFiles` and `insights.fileDescriptions` in `trimSessionForStorage`, and added `https://repoai-v2.vercel.app` to `vercel.json` CSP `connect-src` (`src/lib/repoAnalyzer.ts`, `src/services/backendProgressMapper.ts`, `src/hooks/useWorkspaceStore.ts`, `src/pages/Index.tsx`, `src/components/workspace/ArtifactPane.tsx`, `src/lib/workspaceSync.ts`, `vercel.json`; Change log, Sections 1, 3, 5, 8).
 - **2026-12-21**: Removed `size === 0` early rejection in `analyzeGitHubRepo` so tiny repos with `size === 0` proceed to `/git/trees` and only empty trees (`409`, `404`, or `0` blobs) fail with `"Nothing to analyse"` (`src/lib/repoAnalyzer.ts`, `FRONTEND_GUIDE.md`; Change log, Section 1).
 - **2026-12-21**: Re-tested `B-13` empty GitHub repository in live Chrome with `https://github.com/xdmjun/wxappUnpacker` (`size: 0`); confirmed `"Nothing to analyse"` / `"This repository has no files."` (`FRONTEND_GUIDE.md`; Change log, Section 1).
@@ -133,10 +134,10 @@ npm run lint       # Run ESLint across the repo
 | **Help & Shortcuts Modal** (`HelpShortcutsModal` / global) | Not run | 1. Opened by `?` key (outside inputs) or landing navbar dropdown. 2. 3 tabs: `Shortcuts`, `How to Use`, `FAQ` (accordion). | Hard-coded `SHORTCUT_GROUPS`, `WORKFLOW_STEPS`, `FAQ_ITEMS` (`src/components/HelpShortcutsModal.tsx`) | FAQ text says signed-in sessions are stored in `localStorage` (omits mentioning Supabase sync). |
 | **Command Palette (`Cmd+K` / `Ctrl+K`)** (`CommandPalette` / global) | Verified in browser | 1. Toggled by `Cmd/Ctrl+K` or header button; Radix `Dialog` handles `Escape`, focus trap, and scroll lock. 2. Filters Artifacts (if `activeRepo`), first 12 files (`Ask AI`), Recent Workspaces, `SAMPLE_REPOS`, Theme options, and `Open AI Engine Settings`. | `sessions`, `activeRepo`, `SAMPLE_REPOS`, `useTheme` (`src/components/workspace/CommandPalette.tsx`) | Only lists first 12 files (`activeRepo.files.slice(0, 12)`), not all 500 indexed files. |
 | **Workspace Header** (`WorkspaceLayout` / `workspace`) | Verified in browser | 1. Left: Mobile sidebar toggle, `RepoAI` back button (`onNewAnalysis`), repo badge (`fullName`, `stars`, `language`). 2. Mobile: `Chat \| Artifacts` switcher. 3. Right: `Command ⌘K`, AI Engine pill (`aiSettings.model` + gear icon), `ThemeSwitcher`. | `activeSession.repo`, `getAISettings()` (`src/components/workspace/WorkspaceLayout.tsx`) | Header reads `getAISettings()` on render; updating settings triggers re-render via parent state when modal closes. |
-| **Recents & Pinned Sidebar** (`WorkspaceLayout` / `workspace`) | Verified in browser (local) / Not run (Supabase sync) | 1. `New Repository` button returns to landing (`onNewAnalysis`). 2. Filter input appears when `sessions.length > 2`. 3. Collapsible `Pinned` and `Recents` groups. 4. Row `...` menu has `Pin`/`Unpin` and `Delete`. | `useWorkspaceStore` (`localStorage` / `sessionStorage` + Supabase `workspace_sessions`) | Clicking `Delete` does not ask for confirmation. Multi-browser Supabase sync (`B-04`, `B-05`, `B-23`): **Not run** (no test account). |
-| **Workspace Chat** (`WorkspaceChat` / `workspace`) | Verified in browser | 1. Renders user/assistant messages, collapsible `Thought process`, Markdown body, Copy, Regenerate. 2. Quick prompts shown when `messages.length <= 2`. 3. `@` opens autocomplete over `repo.files` (supports `[id]`, `(group)`, `+`, spaces). 4. `Send` / `Stop` streams from OpenAI, Groq, Gemini, or built-in local synthesizer; aborts on session/repo change. 5. External provider failures show an inline error and toast instead of falling back to built-in output. | `streamChatResponse` (`src/lib/aiClient.ts`), `useWorkspaceStore` | Built-in "RepoAI Core" uses keyword `if/else` templates. External providers send no conversation history and no file contents (only `fileContext` path string). Gemini `x-goog-api-key` header (`B-03`): **Not run**. |
-| **Settings Modal (`"RepoAI AI"` & `"Use your own key (optional)"`)** (`SettingsModal` / global) | Verified (tsc/lint/build) | 1. Two modes only: `"RepoAI AI"` (default; automatic `"Basic mode"` local fallback when no backend is connected) and `"Use your own key (optional)"` (`openai`, `gemini`, `groq`). 2. No model field in UI; `Save` is disabled until `Test key` succeeds (HTTP 200 with usable chat models, showing `"Key works"`), and resets whenever the key or provider is edited or Settings is reopened. 3. Pressing `Enter` in the key field runs `Test key`; `Test key` and `Delete key` sit under the masked API key input; footer has only `Cancel` and `Save`. 4. `Delete key` opens `"Are you sure you want to delete your key?"` popup, clears `sessionStorage`/`localStorage`, switches to `"RepoAI AI"`, and toasts `"Key deleted"`. 5. Key is cleared only on `Delete key` and `Delete account` (kept on logout). | `getAISettings`, `saveAISettings`, `clearAIKey`, `fetchBestProviderModel`, `testProviderKey` (`src/lib/aiClient.ts`, `src/components/workspace/SettingsModal.tsx`, `src/config.ts`) | Live browser verification with real provider keys not run in this environment. |
-| **Artifact Tab: Summary** (`ArtifactPane` / `workspace`) | Verified in browser | 1. Header with `fullName`, `defaultBranch`, `commitShortSha`, `stars`. 2. `What it is`: calls `generateRepoSummaryInsights(repo)` (deterministic or BYOK JSON prompt). 3. 4 metric tiles (`Files`, `Main language`, `Dependencies`, `Tech Debt`). 4. Language bar (`languageBreakdown`). 5. `Repository structure` (`topFolders` + optional AI `folderDescriptions`). 6. `Start here` clickable files. 7. `Main packages` clickable pills showing `usedIn` files. | `repoAnalyzer.ts`, `aiClient.ts` (`generateRepoSummaryInsights`, `buildDeterministicSummary`), `ArtifactPane.tsx` | In `RepoAI Built-in` mode, `folderDescriptions` is always `{}` and `claims` are extracted deterministically from README/manifests. |
+| **Recents & Pinned Sidebar** (`WorkspaceLayout` / `workspace`) | Verified in browser (local) / Not run (Supabase sync) | 1. `New Repository` button returns to landing (`onNewAnalysis`). 2. Filter input appears when `sessions.length > 2`. 3. Collapsible `Pinned` and `Recents` groups. 4. Row `...` menu has `Pin`/`Unpin` and `Delete`. 5. `mergeSessions` preserves in-memory `repo.files` when a remote session matches a local session with file contents. | `useWorkspaceStore` (`localStorage` / `sessionStorage` + Supabase `workspace_sessions`) | Clicking `Delete` does not ask for confirmation. Multi-browser Supabase sync (`B-04`, `B-05`, `B-23`): **Not run** (no test account). |
+| **Workspace Chat** (`WorkspaceChat` / `workspace`) | Verified in browser (GitHub) / Partly tested (Local folder) | 1. GitHub repos call `POST {VITE_API_BASE_URL}/api/chat` with `{ sessionId, repoId, commitSha, message, fileContext, history }` (last 8 turns); local folders with in-memory contents prompt for consent (`Allow`/`Cancel`) once per folder and call `POST /api/chat/local` with up to 5 scored non-sensitive text files (`<= 100,000` chars). 2. Streams NDJSON events (`thinking`, `token`, `citation`, `check`, `done`, `error`), handles HTTP 429 `retryAfterS`, and retries once after re-analyzing on `not_indexed`. 3. Renders clickable `filename:start-end` citation buttons (merged/deduped, full path on hover) opening the `Files` tab at those lines; hides model names under answers. 4. Reloaded local folders without in-memory contents show `"Upload the folder again to chat"`. | `streamChatResponse`, `selectLocalFilesForChat`, `isSensitiveLocalFile` (`src/lib/aiClient.ts`), `WorkspaceChat.tsx`, `useWorkspaceStore.ts` | Live local folder upload in Chrome was blocked by browser tool `upload_file` workspace-root restriction; reloaded local folder state and GitHub chat verified in Chrome. |
+| **Settings Modal (`"RepoAI AI"` & `"Use your own key (optional)"`)** (`SettingsModal` / global) | Verified in browser (UI notice) / Not run (live key test) | 1. Two modes only: `"RepoAI AI"` (default) and `"Use your own key (optional)"` (`openai`, `gemini`, `groq`), with a notice that the own key is not used for chat yet. 2. No model field in UI; `Save` is disabled until `Test key` succeeds (HTTP 200 with usable chat models, showing `"Key works"`), and resets whenever the key or provider is edited or Settings is reopened. 3. Pressing `Enter` in the key field runs `Test key`; `Test key` and `Delete key` sit under the masked API key input; footer has only `Cancel` and `Save`. 4. `Delete key` opens `"Are you sure you want to delete your key?"` popup, clears `sessionStorage`/`localStorage`, switches to `"RepoAI AI"`, and toasts `"Key deleted"`. 5. Key is cleared only on `Delete key` and `Delete account` (kept on logout). | `getAISettings`, `saveAISettings`, `clearAIKey`, `fetchBestProviderModel`, `testProviderKey` (`src/lib/aiClient.ts`, `src/components/workspace/SettingsModal.tsx`, `src/config.ts`) | Live browser verification with real provider keys not run in this environment. |
+| **Artifact Tab: Summary** (`ArtifactPane` / `workspace`) | Verified in browser | 1. Header with `fullName`, `defaultBranch`, `commitShortSha`, `stars`. 2. Overview card: when `insights.summary` exists, hides the outer `"What it is"` header and renders each section's `title` as `<h3>` with `<ul><li>` bullets (`bullets: true`) or `<p>` paragraphs (`bullets: false`) and inline `<code>` for backticked names; otherwise renders `insights.claims` (local folders use file-computed facts only, no README text). No model name, AI label, or file list is shown. 3. 4 metric tiles (`Files`, `Main language`, `Dependencies`, `Tech Debt`). 4. Language bar (`languageBreakdown`). 5. `Repository structure` (`topFolders` + optional AI `folderDescriptions`). 6. `Start here` clickable files. 7. `Main packages` clickable pills showing `usedIn` files. | `repoAnalyzer.ts`, `aiClient.ts` (`generateRepoSummaryInsights`, `buildDeterministicSummary`), `ArtifactPane.tsx` | In local-folder mode without an own key, `folderDescriptions` is `{}` and `claims` are built from file counts, languages, folders, and dependencies. |
 | **Artifact Tab: Code Map** (`DependencyGraph` / `workspace`) | Verified in browser | 1. Renders `ForceGraph2D` over `repo.graphData` (up to 30 priority files) with edges from real `parseResolvedImports` links (no guessed folder/sibling links). 2. Shows an on-screen notice when no resolvable local imports are detected. 3. Search bar, Zoom In/Out/Fit, hover tooltip, and bottom action bar (`Explain`, `Audit`, `Chat`, `Open`). | `buildGraphFromFiles`, `parseResolvedImports` (`src/lib/repoAnalyzer.ts`), `src/components/DependencyGraph.tsx` | Edges only cover scanned files (top 10 source files on GitHub repos, up to 500 on local folders). |
 | **Artifact Tab: README** (`ArtifactPane` / `workspace`) | Verified in browser | 1. Shows `Repository README` or `Auto-generated` badge. 2. `Preview` (rendered via `MarkdownRenderer` with GitHub relative image/link resolution and `javascript:`/`vbscript:`/`data:` link blocking) vs `Code` (raw text). 3. `Copy` and `Download` (`README.md`). | `repo.artifacts.readme` (`src/lib/repoAnalyzer.ts`, `MarkdownRenderer.tsx`) | Only looks for root-level `readme.md` (case-insensitive); nested READMEs are ignored. |
 | **Artifact Tab: Setup** (`ArtifactPane` / `workspace`) | Verified in browser | 1. Builds interactive checklist from `repo.setupInfo` (static site vs runtime prerequisites, git clone/ZIP, optional `git checkout <sha>`, Python `.venv`, install commands, `.env` vars, Docker/Prisma/Alembic/build, run command & port URL, test command, README common problems). 2. Windows / Mac OS toggle for OS-specific commands. 3. Checkbox state persisted in `localStorage["repoai-setup-steps-v1"]`. 4. Full `Dependencies` table at bottom. | `extractSetupInfo` (`src/lib/repoAnalyzer.ts`), `ArtifactPane.tsx` | — |
@@ -316,16 +317,22 @@ Triggered from `AIConfigContainer` or `CommandPalette` → `Index.tsx:handleAnal
 
 ## PART 4: CHAT
 
-- **Message Construction (`WorkspaceChat.tsx`, `aiClient.ts`)**:
-  - `sendMessage(text, fileCtx)` creates a `user` message and an empty `assistant` message, then iterates `streamChatResponse(trimmed, repo, activeCtx, controller.signal)`.
-  - **What is sent to external AI**: Only a single system prompt (`buildSystemContext`) + the current user prompt (`prompt`). Prior chat history is **not** sent. `buildSystemContext` includes `fullName`, `description`, `language`, `totalFiles`, first 15 `package.json` `dependencies` keys, `Focused File: ${fileContext}` (path only — **not** file contents!), and the first 25 file paths (`repo.files.slice(0, 25)`).
-  - **Streaming**: OpenAI/Groq use SSE (`stream: true`); Gemini uses non-streaming `generateContent` and simulates streaming word-by-word (`12ms`/word); Built-in uses `generateSmartLocalResponse` word-by-word (`16ms`/word).
-- **Thought Process Panel**: **Fake / template-generated.** `streamChatResponse` always yields 3 hardcoded strings with `260ms` delays (`Indexing ...`, `Reading context for ...` / `Inspecting ...`, `Streaming via ...` / `Synthesizing ...`) before any API call is made.
+- **Message Construction & Endpoints (`WorkspaceChat.tsx`, `aiClient.ts`)**:
+  - `sendMessage(text, fileCtx)` checks local-folder reload guards, then `executeSendMessage` creates a `user` message and an empty `assistant` message and iterates `streamChatResponse(trimmed, targetRepo, { sessionId, fileContext, history, signal })`.
+  - **Server Chat (always used, even when an own key is saved)**:
+    - **GitHub repos**: `POST {VITE_API_BASE_URL}/api/chat` with `{ sessionId, repoId: repo.fullName, commitSha, message, fileContext?, history }` (last 8 non-empty turns, each `<= 4000` chars).
+    - **Local folders**: `POST {VITE_API_BASE_URL}/api/chat/local` with `{ sessionId, message, files: [{ path, content }], fileContext?, history }`. Chooses up to 5 eligible text files (`<= 100,000` chars): attached file first, then files scored by question words in path and content, then README and entry files. Never sends `.env*` (except `.env.example`/`.env.sample`/`.env.template`), `*.pem`, `*.key`, binary files, or files matching private-key/API-key patterns.
+    - **Headers**: Same as `/api/repos/analyze` (`Content-Type: application/json`, `Authorization: Bearer <token>` when signed in, and `x-access-key` only when `import.meta.env.DEV` is true).
+  - **Streaming & Error Handling**: Reads NDJSON events keyed by `type` (`thinking`, `token`, `citation`, `check`, `done`, `error`). Handles HTTP `429` `retryAfterS` and `401` `bad_key`. On `error` with `code: "not_indexed"` (GitHub only), re-runs `analyzeGitHubRepo` once, updates the session repo, and retries once.
+- **Local Folder Reload Guard & Summary (`WorkspaceChat.tsx`, `Index.tsx`, `aiClient.ts`)**:
+  - After a local folder is uploaded, `POST {VITE_API_BASE_URL}/api/summary/local` runs automatically once per folder with `{ name, paths, files }` (up to 5,000 paths and up to 12 non-secret files, each up to 100,000 chars) to generate the structured summary and `generatedReadme` (if no README exists). Chat sends selected files without a consent prompt.
+  - After a reload, if local `repo.files` have no in-memory `content`, shows `"Upload the folder again to chat"` and disables the composer and quick prompts.
+- **Thought Process Panel**: Displays real `thinking` events streamed from the backend (no fixed template steps).
 - **`@` Attach**: Typing `@` matches `repo.files` by case-insensitive substring (`slice(0, 6)`). Selecting sets `contextFile` chip (single file only).
 - **Suggested Questions (`QUICK_PROMPTS`)**: 4 buttons shown when `messages.length <= 2`: `Explain architecture`, `Find issues & tech debt`, `Show key dependencies`, `Suggest code improvements`.
-- **History Saving**: Every `onAddMessage` / `onUpdateMessage` updates `sessions` in `useWorkspaceStore`, triggering `localStorage`/`sessionStorage` write and `600ms` debounced Supabase upsert.
-- **Regenerate & Copy**: Hovering an assistant message shows `Copy` (copies raw Markdown) and `Regenerate` (for `idx > 0`; finds previous user message and calls `sendMessage` again, appending a new pair rather than replacing).
-- **Citations**: None in Chat. (Citations/evidence paths exist only in the Summary tab's `VerifiedClaim.evidence` tooltip).
+- **History Saving**: Every `onAddMessage` / `onUpdateMessage` updates `sessions` in `useWorkspaceStore`, triggering `localStorage`/`sessionStorage` write and `600ms` debounced Supabase upsert (with `repo.files` contents stripped).
+- **Regenerate & Copy**: Hovering an assistant message shows `Copy` (copies raw Markdown) and `Regenerate` (for `idx > 0`; finds previous user message and calls `sendMessage` with prior history). No model name is shown under answers.
+- **Citations**: `citation` events are merged/deduplicated per file for overlapping ranges and rendered as `filename:start-end` chips (full `path` in `title` on hover). Clicking a citation switches to the `Files` tab, opens the file, scrolls to `startLine`, and highlights `startLine`–`endLine`.
 
 ---
 
@@ -541,12 +548,24 @@ JSON example:
 
 ### Workspace Types (`src/hooks/useWorkspaceStore.ts`)
 ```ts
+export interface ChatCitation {
+  path: string;
+  startLine: number;
+  endLine: number;
+}
+
 export interface ChatMessage {
   id: string;
   role: "user" | "assistant";
   content: string;
   context?: string;
   thinkingSteps?: string[];
+  citations?: ChatCitation[];
+  model?: string;
+  unverifiedNames?: string[];
+  removedSentences?: number;
+  progressSteps?: ProgressEvent[];
+  durationMs?: number;
   createdAt: string;
 }
 
@@ -648,18 +667,28 @@ export interface AISettings {
   rememberOnDevice?: boolean;
 }
 
-export interface StreamEvent {
-  type: "thinking" | "token";
-  content: string;
-}
+export type StreamEvent =
+  | { type: "thinking"; content: string }
+  | { type: "token"; content: string }
+  | { type: "citation"; path: string; startLine: number; endLine: number }
+  | { type: "check"; unverifiedNames?: string[]; removedSentences?: number }
+  | { type: "done"; model?: string; tokens?: number }
+  | { type: "error"; code?: string; message?: string };
 
 export interface VerifiedClaim {
   text: string;
   evidence: string;
 }
 
+export interface RepoSummarySection {
+  title: string;
+  bullets: boolean;
+  items: string[];
+}
+
 export interface RepoSummaryInsights {
   claims: VerifiedClaim[];
+  summary?: RepoSummarySection[];
   folderDescriptions: Record<string, string>;
   modelLabel: string;
 }
@@ -698,9 +727,8 @@ JSON examples:
 ## PART 7: KNOWN PROBLEMS
 
 1. **Partial-Scan Code Map (`buildGraphFromFiles`)**: `buildGraphFromFiles` (`src/lib/repoAnalyzer.ts#L992-L1048`) uses real `parseResolvedImports` edges, but is limited to the top 30 priority nodes and only has import edges for scanned files (top 10 source files on GitHub repos, up to 500 on local folders).
-2. **Fake Thought Process**: `streamChatResponse` emits 3 hardcoded strings with `260ms` sleeps (`src/lib/aiClient.ts#L205-L219`).
-3. **Chat Context Gap**: External AI providers receive no chat history, no file contents (even when `@file` is attached), and only the first 25 file paths. Errors silently fall back to `generateSmartLocalResponse`.
-4. **CSP `VITE_API_BASE_URL`**: `vercel.json` sets a static `Content-Security-Policy` `connect-src` allowing Supabase, GitHub, OpenAI, Groq, Gemini, and `localhost`; when a production backend URL (`VITE_API_BASE_URL`) is deployed, its origin must be added to `vercel.json`.
+2. **Own-Key Chat Not Wired**: Own-key mode in Settings applies to overview insights only; chat always routes through `/api/chat` or `/api/chat/local`.
+3. **CSP `VITE_API_BASE_URL`**: `vercel.json` sets a static `Content-Security-Policy` `connect-src` allowing Supabase, GitHub, OpenAI, Groq, Gemini, `https://repoai-v2.vercel.app`, and `localhost`.
 5. **Tech Debt & File Limits**: GitHub repos only fetch 10 source files (`<80 KB`) and 500 tree entries; `toggleTechDebtResolved` is wired in `useWorkspaceStore` and `WorkspaceLayout` but `ArtifactPane` renders no checkbox to toggle `resolved`.
 6. **Security / Privacy Risks**:
    - Own-key BYOK API keys are stored in `sessionStorage` by default (or `localStorage` if `"Remember on this device"` is checked) and sent directly from the browser in request headers (`Authorization` or `x-goog-api-key`) when `USE_BACKEND_AI_PROXY` is `false`.
@@ -722,7 +750,7 @@ JSON examples:
 | **Local Folder Analysis** | Browser `FileList` + `File.text()` in `analyzeLocalFiles` | **Optional** (keep local privacy, or send parsed manifest/ASTs) | If backend-assisted: `POST /api/repos/analyze-local` `{ files: [{ path, content }] }` → `AnalyzedRepo` | Same progress stream if offloaded |
 | **File Content Fetch** | `fetchGitHubFileContent` hits `raw.githubusercontent.com` directly | **Yes** (for private repos & caching) | `GET /api/repos/:repoId/file?path=...` → `{ path, content, size, language }` | None |
 | **AI Summary Insights** | `generateRepoSummaryInsights` calls OpenAI/Groq/Gemini from browser or `buildDeterministicSummary` | **Yes** | `POST /api/repos/:repoId/summary` → `{ claims: VerifiedClaim[], folderDescriptions: Record<string, string>, modelLabel: string }` | Optional SSE |
-| **AI Chat & `@file` Context** | `streamChatResponse` in `aiClient.ts` sends 25 file paths, no file content, no history; falls back to `if/else` templates | **Yes** | `POST /api/chat` `{ sessionId, repoId, message, fileContext?, history }` → streamed tokens | SSE events: `{ type: "thinking", content: string }` (real retrieval steps) and `{ type: "token", content: string }` |
+| **AI Chat & `@file` Context** | Connected to `POST /api/chat` (GitHub) and `POST /api/chat/local` (local folders) in `aiClient.ts` & `WorkspaceChat.tsx` | **Done** | `POST /api/chat` `{ sessionId, repoId, commitSha, message, fileContext?, history }` and `POST /api/chat/local` `{ sessionId, message, files, fileContext?, history }` | NDJSON events keyed by `type`: `thinking`, `token`, `citation`, `check`, `done`, `error` |
 | **AI Provider Keys / Built-in Engine** | User enters OpenAI/Gemini/Groq key in `localStorage` | **Yes** (for built-in `"RepoAI Core"` LLM; keep optional BYOK if desired) | Server-held provider keys for `"built-in"` mode; optional encrypted BYOK vault | None |
 | **Auth & Account Deletion** | Raw `fetch` to Supabase `/auth/v1/*` and `/rest/v1/rpc/delete_user` | **Keep Supabase** (or proxy via backend) | Existing Supabase Auth + `POST /rest/v1/rpc/delete_user` | None |
 | **Workspace Session Sync** | `workspaceSync.ts` upserts/fetches `public.workspace_sessions` (capped at 15 sessions, 150 files) | **Keep Supabase or move to API** | `GET /api/sessions`, `PUT /api/sessions/:id`, `DELETE /api/sessions/:id` → `WorkspaceSession[]` | None |

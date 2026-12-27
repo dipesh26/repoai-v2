@@ -90,18 +90,10 @@ export const WorkspaceChat = ({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
-  const [consentedFolders, setConsentedFolders] = useState<Record<string, boolean>>({});
-  const [pendingConsent, setPendingConsent] = useState<{
-    text: string;
-    fileCtx?: string;
-    historyOverride?: ChatMessage[];
-    clearInput?: boolean;
-  } | null>(null);
 
   const isLocalRepo = repo.source === "local";
   const hasLocalContents =
     !isLocalRepo || repo.files.some((f) => typeof f.content === "string" && f.content.length > 0);
-  const folderConsentKey = sessionId || repo.id;
   const isChatDisabled = isLocalRepo && !hasLocalContents;
 
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -296,35 +288,10 @@ export const WorkspaceChat = ({
       return;
     }
 
-    if (isLocalRepo && !consentedFolders[folderConsentKey]) {
-      setPendingConsent({
-        text: trimmed,
-        fileCtx,
-        historyOverride,
-        clearInput: clearInputOnSend,
-      });
-      return;
-    }
-
     if (clearInputOnSend) {
       setInput("");
     }
     void executeSendMessage(trimmed, fileCtx, historyOverride);
-  };
-
-  const handleAllowConsent = () => {
-    if (!pendingConsent) return;
-    const pending = pendingConsent;
-    setConsentedFolders((prev) => ({ ...prev, [folderConsentKey]: true }));
-    setPendingConsent(null);
-    if (pending.clearInput) {
-      setInput("");
-    }
-    void executeSendMessage(pending.text, pending.fileCtx, pending.historyOverride);
-  };
-
-  const handleCancelConsent = () => {
-    setPendingConsent(null);
   };
 
   useEffect(() => {
@@ -591,46 +558,6 @@ export const WorkspaceChat = ({
         <div className="shrink-0 px-4 md:px-6 pb-2">
           <div className="max-w-3xl mx-auto rounded-xl bg-amber-500/10 border border-amber-500/20 px-3.5 py-2.5 text-xs text-amber-700 dark:text-amber-300">
             Upload the folder again to chat
-          </div>
-        </div>
-      )}
-
-      {/* Local folder consent prompt */}
-      {pendingConsent && (
-        <div
-          className="fixed inset-0 z-[120] flex items-center justify-center bg-black/50 backdrop-blur-sm p-4"
-          onClick={handleCancelConsent}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="local-chat-consent-text"
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[420px] rounded-2xl bg-[#fcfcfd] dark:bg-[#212124] border border-zinc-900/[0.1] dark:border-white/[0.1] shadow-2xl p-5 space-y-4"
-          >
-            <p
-              id="local-chat-consent-text"
-              className="text-sm leading-relaxed text-zinc-800 dark:text-[#ececf1]"
-            >
-              Up to 5 of your files are sent to the RepoAI server, and parts of them to Groq or
-              Google. Do not use this for private or client code.
-            </p>
-            <div className="flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={handleCancelConsent}
-                className="px-3.5 py-1.5 rounded-lg text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200/70 dark:hover:bg-white/[0.08] transition-colors"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={handleAllowConsent}
-                className="px-4 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white transition-colors"
-              >
-                Allow
-              </button>
-            </div>
           </div>
         </div>
       )}

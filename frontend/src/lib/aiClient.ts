@@ -773,6 +773,7 @@ export interface RepoSummarySection {
 export interface RepoSummaryInsights {
   claims: VerifiedClaim[];
   summary?: RepoSummarySection[];
+  generatedReadme?: string;
   folderDescriptions: Record<string, string>;
   modelLabel: string;
 }
@@ -1100,4 +1101,219 @@ ${readmeSnippet}`;
   }
 
   throw new Error("Provider returned an unparseable or unverified summary response.");
+}
+
+const LOCAL_SUMMARY_MAX_FILES = 12;
+const LOCAL_SUMMARY_MAX_PATHS = 5000;
+
+const MANIFEST_BASENAMES = new Set([
+  "package.json",
+  "pyproject.toml",
+  "requirements.txt",
+  "go.mod",
+  "cargo.toml",
+  "pom.xml",
+  "build.gradle",
+  "build.gradle.kts",
+  "gemfile",
+  "composer.json",
+  "tsconfig.json",
+]);
+
+function isNeverSendLocalFile(path: string, content: string): boolean {
+  const baseLower = (path.split("/").pop() || path).toLowerCase();
+  if (baseLower.startsWith(".env")) return true;
+  if (baseLower.endsWith(".pem") || baseLower.endsWith(".key")) return true;
+  return isSensitiveLocalFile(path, content);
+}
+
+function isValidLocalSummaryPath(path: string): boolean {
+  return path.length > 0 && path.length <= 300 && !path.includes("\n") && !path.includes("\r");
+}
+
+export function selectLocalFilesForSummary(repo: AnalyzedRepo): {
+  paths: string[];
+  files: Array<{ path: string; content: string }>;
+} {
+  const eligible = repo.files.filter(
+    (f): f is typeof f & { content: string } =>
+      f.type === "blob" &&
+      isValidLocalSummaryPath(f.path) &&
+      typeof f.content === "string" &&
+      f.content.trim().length > 0 &&
+      !isNeverSendLocalFile(f.path, f.content)
+  );
+
+  const byDepthAndPath = (a: { path: string }, b: { path: string }) =>
+    a.path.split("/").length - b.path.split("/").length || a.path.localeCompare(b.path);
+
+  const readmeFiles = eligible
+    .filter((f) => (f.path.split("/").pop() || f.path).toLowerCase().startsWith("readme"))
+    .sort(byDepthAndPath);
+
+  const depSources = new Set(repo.dependencies.map((d) => d.source));
+  const manifestFiles = eligible
+    .filter((f) => {
+      const baseLower = (f.path.split("/").pop() || f.path).toLowerCase();
+      return MANIFEST_BASENAMES.has(baseLower) || depSources.has(f.path);
+    })
+    .sort(byDepthAndPath);
+
+  const startHereSet = new Set(
+    repo.startHere
+      .filter((s) => !(s.path.split("/").pop() || s.path).toLowerCase().startsWith("readme"))
+      .map((s) => s.path)
+  );
+  const entryFiles = eligible
+    .filter((f) => {
+      const baseLower = (f.path.split("/").pop() || f.path).toLowerCase();
+      return startHereSet.has(f.path) || ENTRY_BASENAMES.has(baseLower);
+    })
+    .sort((a, b) => {
+      const aStart = startHereSet.has(a.path) ? 0 : 1;
+      const bStart = startHereSet.has(b.path) ? 0 : 1;
+      return aStart - bStart || byDepthAndPath(a, b);
+    });
+
+  const inDegree = new Map<string, number>();
+  for (const link of repo.graphData?.links || []) {
+    const target = typeof link.target === "string" ? link.target : link.target.id;
+    inDegree.set(target, (inDegree.get(target) || 0) + 1);
+  }
+  const mostImportedFiles = eligible
+    .filter((f) => (inDegree.get(f.path) || 0) > 0)
+    .sort(
+      (a, b) =>
+        (inDegree.get(b.path) || 0) - (inDegree.get(a.path) || 0) || byDepthAndPath(a, b)
+    );
+
+  const fallbackFiles = [...eligible].sort((a, b) => {
+    const aLow = a.path.split("/").slice(0, -1).some((d) => LOW_PRIORITY_DIRS.has(d.toLowerCase())) ? 1 : 0;
+    const bLow = b.path.split("/").slice(0, -1).some((d) => LOW_PRIORITY_DIRS.has(d.toLowerCase())) ? 1 : 0;
+    return aLow - bLow || byDepthAndPath(a, b);
+  });
+
+  const chosen: Array<{ path: string; content: string }> = [];
+  const seen = new Set<string>();
+  const addFile = (f: { path: string; content: string }) => {
+    if (seen.has(f.path) || chosen.length >= LOCAL_SUMMARY_MAX_FILES) return;
+    seen.add(f.path);
+    chosen.push({
+      path: f.path,
+      content: f.content.slice(0, LOCAL_FILE_MAX_CHARS),
+    });
+  };
+
+  for (const group of [readmeFiles, manifestFiles, entryFiles, mostImportedFiles, fallbackFiles]) {
+    for (const f of group) {
+      addFile(f);
+    }
+  }
+
+  const allPaths: string[] = [];
+  const pathSeen = new Set<string>();
+  for (const f of chosen) {
+    if (!pathSeen.has(f.path)) {
+      pathSeen.add(f.path);
+      allPaths.push(f.path);
+    }
+  }
+  for (const f of repo.files) {
+    if (allPaths.length >= LOCAL_SUMMARY_MAX_PATHS) break;
+    if (f.type === "blob" && isValidLocalSummaryPath(f.path) && !pathSeen.has(f.path)) {
+      pathSeen.add(f.path);
+      allPaths.push(f.path);
+    }
+  }
+
+  return { paths: allPaths, files: chosen };
+}
+
+export class LocalSummaryError extends Error {
+  status?: number;
+  constructor(message: string, status?: number) {
+    super(message);
+    this.name = "LocalSummaryError";
+    this.status = status;
+  }
+}
+
+export async function generateLocalFolderSummary(
+  repo: AnalyzedRepo,
+  signal?: AbortSignal
+): Promise<{ summary: RepoSummarySection[]; readme: string }> {
+  const apiBase = getApiBaseUrl();
+  if (!apiBase) {
+    throw new LocalSummaryError("Backend is not configured (VITE_API_BASE_URL is missing).");
+  }
+
+  const { paths, files } = selectLocalFilesForSummary(repo);
+  if (files.length === 0) {
+    throw new LocalSummaryError("No readable files are available to summarize.");
+  }
+
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+  };
+
+  if (import.meta.env.DEV) {
+    const devAccessKey = (import.meta.env.VITE_DEV_ACCESS_KEY as string | undefined)?.trim();
+    if (devAccessKey) {
+      headers["x-access-key"] = devAccessKey;
+    }
+  }
+
+  const supabaseToken = await getValidSupabaseToken().catch(() => null);
+  if (supabaseToken) {
+    headers.Authorization = `Bearer ${supabaseToken}`;
+  }
+
+  const name = repo.name.trim().slice(0, 100) || "local-folder";
+
+  let res: Response;
+  try {
+    res = await fetch(`${apiBase}/api/summary/local`, {
+      method: "POST",
+      signal,
+      headers,
+      body: JSON.stringify({ name, paths, files }),
+    });
+  } catch (err) {
+    if (signal?.aborted || (err instanceof DOMException && err.name === "AbortError")) {
+      throw err;
+    }
+    throw new LocalSummaryError("Cannot reach the server. Check your connection and try again.");
+  }
+
+  if (!res.ok) {
+    const body = await res.json().catch(() => null);
+    const serverMessage = typeof body?.message === "string" ? body.message.trim() : "";
+    if (res.status === 429) {
+      throw new LocalSummaryError(
+        serverMessage || "Too many summary requests. Try again shortly.",
+        429
+      );
+    }
+    if (res.status === 503) {
+      throw new LocalSummaryError(
+        serverMessage || "Summary is temporarily unavailable. Try again shortly.",
+        503
+      );
+    }
+    throw new LocalSummaryError(
+      serverMessage || `Summary request failed (${res.status}).`,
+      res.status
+    );
+  }
+
+  const data = (await res.json()) as {
+    summary?: RepoSummarySection[];
+    readme?: string;
+  };
+  const summary = Array.isArray(data?.summary) ? data.summary : [];
+  const readme = typeof data?.readme === "string" ? data.readme : "";
+  if (summary.length === 0) {
+    throw new LocalSummaryError("Summary could not be generated. Try again shortly.", 503);
+  }
+  return { summary, readme };
 }

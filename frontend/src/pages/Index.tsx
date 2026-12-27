@@ -17,6 +17,7 @@ import { useTheme } from "@/hooks/useTheme";
 import { useAuth } from "@/hooks/useAuth";
 import { useWorkspaceStore, ArtifactTabId } from "@/hooks/useWorkspaceStore";
 import { analyzeGitHubRepo, analyzeLocalFiles, AnalysisStageError } from "@/lib/repoAnalyzer";
+import { generateLocalFolderSummary } from "@/lib/aiClient";
 import type { ProgressEvent } from "@/services/types";
 import { toast } from "sonner";
 
@@ -203,13 +204,47 @@ const Index = () => {
       } else {
         clearLoadingDelayTimer();
         setIsCompleting(true);
-        openRepoSession(repo, targetTab);
+        const newSessionId = openRepoSession(repo, targetTab);
         setViewMode("workspace");
         setIsLoading(false);
         setIsCompleting(false);
         setCurrentProgressStep(null);
         setLoadingStartedAt(null);
         toast.success(`Indexed ${repo.fullName} (${repo.totalFiles} files)`);
+
+        if (repo.source === "local") {
+          void generateLocalFolderSummary(repo)
+            .then((result) => {
+              const readmeEvidence =
+                repo.files.find((f) => f.name.toLowerCase() === "readme.md")?.path ||
+                repo.files[0]?.path ||
+                "repository";
+              updateSessionRepo(newSessionId, (prev) => ({
+                ...prev,
+                insights: {
+                  ...(prev.insights || { claims: [], folderDescriptions: {}, modelLabel: "" }),
+                  summary: result.summary,
+                  claims: result.summary.map((s) => ({
+                    text: `${s.title}: ${s.items.join(" ")}`,
+                    evidence: readmeEvidence,
+                  })),
+                  modelLabel: "",
+                  ...(!prev.hasReadme && result.readme ? { generatedReadme: result.readme } : {}),
+                },
+                insightsError: undefined,
+              }));
+            })
+            .catch((err) => {
+              const message =
+                err instanceof Error && err.message
+                  ? err.message
+                  : "Summary could not be generated. Try again shortly.";
+              updateSessionRepo(newSessionId, (prev) => ({
+                ...prev,
+                insightsError: message,
+              }));
+            });
+        }
       }
       analyzeAbortRef.current = null;
     } catch (err) {

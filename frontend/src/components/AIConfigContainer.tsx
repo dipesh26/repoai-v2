@@ -315,6 +315,12 @@ export const AIConfigContainer = ({ onAnalyze }: AIConfigContainerProps) => {
               </div>
             </div>
 
+            {!import.meta.env.DEV && (
+              <p className="mt-2 text-[11px] text-center text-zinc-500 dark:text-zinc-400">
+                Files from a folder you open are sent to Groq or Google to write the summary and answers.
+              </p>
+            )}
+
             {/* Instant Sample Repo Pills */}
             <div className="mt-3 [@media(max-height:700px)]:mt-2 md:mt-4 flex flex-wrap items-center justify-center gap-2 text-[13px] md:text-xs">
               <span className="text-zinc-500 dark:text-zinc-400 font-medium leading-none">Try:</span>

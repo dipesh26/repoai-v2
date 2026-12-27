@@ -34,8 +34,10 @@ import { AnalyzedRepo, fetchGitHubFileContent } from "@/lib/repoAnalyzer";
 import {
   AI_SETTINGS_EVENT,
   clearAIKey,
+  generateLocalFolderSummary,
   generateRepoSummaryInsights,
   isOwnKeyModeActive,
+  LocalSummaryError,
   RepoSummaryInsights,
 } from "@/lib/aiClient";
 import { ArtifactTabId } from "@/hooks/useWorkspaceStore";
@@ -48,6 +50,7 @@ interface ArtifactPaneProps {
   activeTab: ArtifactTabId;
   onTabChange: (tab: ArtifactTabId) => void;
   onClose?: () => void;
+  onUpdateRepo?: (updated: AnalyzedRepo) => void;
   onNodeAction: (nodeId: string, action: "explain" | "fix" | "chat") => void;
   onToggleTechDebt: (debtId: string) => void;
   onAskAboutFile: (filePath: string) => void;
@@ -95,6 +98,7 @@ export const ArtifactPane = ({
   activeTab,
   onTabChange,
   onClose,
+  onUpdateRepo,
   onNodeAction,
   onToggleTechDebt,
   onAskAboutFile,
@@ -119,6 +123,11 @@ export const ArtifactPane = ({
   const [insights, setInsights] = useState<RepoSummaryInsights | null>(null);
   const [loadingInsights, setLoadingInsights] = useState(false);
   const [insightsError, setInsightsError] = useState<string | null>(null);
+  const [loadingLocalSummary, setLoadingLocalSummary] = useState(false);
+  const [localSummaryError, setLocalSummaryError] = useState<{
+    message: string;
+    status?: number;
+  } | null>(null);
   const [settingsVersion, setSettingsVersion] = useState(0);
   const [selectedPackage, setSelectedPackage] = useState<string | null>(null);
   const [checkedSetupSteps, setCheckedSetupSteps] = useState<Record<string, boolean>>(() => {
@@ -166,6 +175,8 @@ export const ArtifactPane = ({
     setHighlightEndLine(null);
     setExpandedFolders({ src: true });
     setSelectedPackage(null);
+    setLoadingLocalSummary(false);
+    setLocalSummaryError(null);
   }, [repoIdentityKey]);
 
   useEffect(() => {
@@ -186,12 +197,22 @@ export const ArtifactPane = ({
 
     if (repo.insightsError) {
       setInsights(null);
-      setInsightsError("AI overview unavailable");
+      setInsightsError(repo.insightsError);
       setLoadingInsights(false);
       return () => controller.abort();
     }
 
     if (repo.source === "github" && !isOwnKeyModeActive()) {
+      setInsights(null);
+      setInsightsError(null);
+      setLoadingInsights(true);
+      return () => controller.abort();
+    }
+
+    if (
+      repo.source === "local" &&
+      repo.files.some((f) => typeof f.content === "string" && f.content.length > 0)
+    ) {
       setInsights(null);
       setInsightsError(null);
       setLoadingInsights(true);
@@ -219,14 +240,60 @@ export const ArtifactPane = ({
     return () => controller.abort();
   }, [repo, settingsVersion]);
 
+  const effectiveReadme =
+    !repo.hasReadme && (insights?.generatedReadme || repo.insights?.generatedReadme)
+      ? (insights?.generatedReadme || repo.insights?.generatedReadme)!
+      : repo.artifacts.readme;
+
   const currentMarkdown =
     activeTab === "summarize"
       ? repo.artifacts.summarize
       : activeTab === "readme"
-        ? repo.artifacts.readme
+        ? effectiveReadme
         : activeTab === "setup"
           ? repo.artifacts.setup
           : "";
+
+  const runLocalSummary = async () => {
+    setLoadingLocalSummary(true);
+    setLocalSummaryError(null);
+    try {
+      const result = await generateLocalFolderSummary(repo);
+      const readmeEvidence =
+        repo.files.find((f) => f.name.toLowerCase() === "readme.md")?.path ||
+        repo.files[0]?.path ||
+        "repository";
+      const nextInsights: RepoSummaryInsights = {
+        ...(insights || repo.insights || { claims: [], folderDescriptions: {}, modelLabel: "" }),
+        summary: result.summary,
+        claims: result.summary.map((s) => ({
+          text: `${s.title}: ${s.items.join(" ")}`,
+          evidence: readmeEvidence,
+        })),
+        modelLabel: "",
+        ...(!repo.hasReadme && result.readme ? { generatedReadme: result.readme } : {}),
+      };
+      setInsights(nextInsights);
+      onUpdateRepo?.({
+        ...repo,
+        insights: nextInsights,
+        insightsError: undefined,
+      });
+    } catch (err) {
+      const status = err instanceof LocalSummaryError ? err.status : undefined;
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : "Summary could not be generated. Try again shortly.";
+      setLocalSummaryError({ message, status });
+      onUpdateRepo?.({
+        ...repo,
+        insightsError: message,
+      });
+    } finally {
+      setLoadingLocalSummary(false);
+    }
+  };
 
   const handleCopy = () => {
     if (!currentMarkdown) return;
@@ -1018,10 +1085,23 @@ export const ArtifactPane = ({
                 </div>
               )}
 
-              {loadingInsights ? (
+              {loadingInsights || loadingLocalSummary ? (
                 <div className="flex items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400 py-1">
                   <Loader2 size={13} className="animate-spin text-blue-500" />
                   <span>Writing the summary</span>
+                </div>
+              ) : repo.source === "local" && (localSummaryError || insightsError) ? (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs text-zinc-600 dark:text-zinc-300 break-words">
+                    {localSummaryError?.message || insightsError}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => void runLocalSummary()}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium bg-blue-600 hover:bg-blue-500 text-white transition-colors"
+                  >
+                    Retry
+                  </button>
                 </div>
               ) : insightsError ? (
                 <div className="space-y-2">
