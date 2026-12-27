@@ -31,6 +31,8 @@ Step 3a (26 Dec): Go is read and linked (go.mod modules and local replace; one m
 
 Kubernetes live on Vercel (27 Dec, one run, AI off): 44.2 s end to end, 18,356 of 32,133 files read, not partial. Time budget raised from 40 s to 150 s (not yet run live).
 
+Chat (27 Dec): POST /api/chat written in `repoai/chat.py`; 176 tests pass with fakes. NOT run against real models or Vercel. Picks files by path (not content search), router stage `chat` (Groq first, Gemini small fallback), 40 questions/hour. A sentence shows only with a valid citation and code names found in the cited lines; `check.removedSentences` counts the rest. Own-key chat is off; own-key verify endpoint not built. Own-key summary still only checks that the evidence file exists. Frontend still to connect.
+
 Order: 1 connect frontend, 2 limits/cache/Supabase check, 3 Go + longer budgets + saved results, 4 chat (+ AI split, verify endpoint), 5 C/C++ then Linux and TensorFlow, 6 other languages. Demo 31 Dec, freeze 28 Dec.
 
 Not done: browser test of the new frontend and CORS, Go/C/C++, longer budgets, saved results, cache, limits, chat, AI split, verify endpoint. The AI `purpose` text is not verified. 936 React files had syntax errors.

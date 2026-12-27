@@ -1,0 +1,116 @@
+"""Chat: which files are read, which sentences may be shown, and the endpoint. GitHub and the model are fakes."""
+import json
+import os
+import unittest
+from unittest import mock
+
+try:
+    from fastapi.testclient import TestClient
+    import index
+    HAVE = True
+except Exception:
+    HAVE = False
+
+from repoai import chat
+from repoai.ai.providers import Reply
+from repoai.ai.store import MemoryStore
+from repoai.config import CHAT_PER_HOUR
+from tests.helpers import SHA
+
+SHOWN = {"src/auth.py": {1: "def login_user(name):", 2: "    return check_token(name)"}}
+
+
+class Checks(unittest.TestCase):
+    def ok(self, line, known=()):
+        return chat.check_line(line, SHOWN, set(known))[0]
+
+    def test_supported_sentence_is_kept_without_its_citation_marker(self):
+        self.assertEqual(self.ok("`login_user` calls `check_token`. [[src/auth.py:1-2]]"), "`login_user` calls `check_token`.")
+
+    def test_unsupported_sentences_are_dropped(self):
+        for line in ["`login_user` logs in.",                               # no citation
+                     "`login_user` logs in. [[src/db.py:1]]",               # file not shown
+                     "`login_user` logs in. [[src/auth.py:1-9]]",           # lines not shown
+                     "`delete_user` removes it. [[src/auth.py:1-2]]",       # name not in the lines
+                     "It uses deleteUser for this. [[src/auth.py:1-2]]",    # same, without backticks
+                     "`login` is here. [[src/auth.py:1-2]]",                # only part of a name
+                     "This is very fast. [[src/auth.py:1-2]]"]:             # nothing to check
+            self.assertIsNone(self.ok(line), line)
+
+    def test_picks_the_attached_and_matching_files(self):
+        sizes = {"README.md": 10, "src/auth.py": 10, "src/db.py": 10, "tests/test_auth.py": 10, "logo.png": 10}
+        got = chat.pick_files(sizes, chat.terms(["How does auth work?"]), "src/db.py", [])
+        self.assertEqual(got[:2], ["src/db.py", "src/auth.py"])
+        self.assertIn("README.md", got)
+        self.assertNotIn("logo.png", got)
+
+    def test_long_file_keeps_the_matching_part(self):
+        text = "\n".join(["x = 1"] * 400 + ["def login_user():", "    pass"])
+        rows = chat.excerpt(text, ["login_user"], 1000)
+        self.assertIn(401, rows)
+
+
+class FakeRouter:
+    def __init__(self, text):
+        self.text, self.prompts = text, []
+
+    def call(self, stage, prompt, max_tokens, **kw):
+        self.prompts.append((stage, prompt))
+        return Reply(self.text, "groq", "model-x", 10, 5)
+
+
+@unittest.skipUnless(HAVE, "fastapi and httpx are not installed")
+class ChatApi(unittest.TestCase):
+    def setUp(self):
+        self.client = TestClient(index.app)
+        os.environ.pop("DEV_ACCESS_KEY", None)
+        for p in (mock.patch.object(index, "_store", MemoryStore()),
+                  mock.patch.object(chat.github, "fetch_tree", return_value=(
+                      [{"path": "src/auth.py", "size": 60, "mode": "100644", "type": "blob"}], False, 0)),
+                  mock.patch.object(chat, "fetch", return_value="def login_user(name):\n    return check_token(name)")):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def ask(self, router, **extra):
+        body = {"repoId": "o/r", "commitSha": SHA, "message": "how does auth work", **extra}
+        with mock.patch.object(index, "make_router", return_value=router):
+            return self.client.post("/api/chat", json=body)
+
+    def events(self, r):
+        return [json.loads(x) for x in r.text.splitlines() if x]
+
+    def test_only_checked_sentences_are_streamed(self):
+        router = FakeRouter("`login_user` calls `check_token`. [[src/auth.py:1-2]]\n`drop_all` wipes data. [[src/auth.py:1]]")
+        events = self.events(self.ask(router, history=[{"role": "user", "content": "hi"}, "junk"]))
+        text = "".join(e["content"] for e in events if e["type"] == "token")
+        self.assertIn("check_token", text)
+        self.assertNotIn("drop_all", text)
+        self.assertIn({"type": "citation", "path": "src/auth.py", "startLine": 1, "endLine": 2}, events)
+        self.assertEqual(next(e for e in events if e["type"] == "check")["removedSentences"], 1)
+        self.assertEqual(events[-1]["type"], "done")
+        self.assertEqual(router.prompts[0][0], "chat")
+
+    def test_nothing_checked_says_so(self):
+        events = self.events(self.ask(FakeRouter("UNKNOWN")))
+        self.assertEqual([e["content"] for e in events if e["type"] == "token"], [chat.NOTHING])
+
+    def test_no_keys_bad_request_and_limit(self):
+        self.assertEqual(self.events(self.ask(None))[-1]["code"], "ai_unavailable")
+        self.assertEqual(self.ask(None, commitSha="main").status_code, 400)
+        for _ in range(CHAT_PER_HOUR - 1):
+            self.ask(FakeRouter("UNKNOWN"))
+        r = self.ask(FakeRouter("UNKNOWN"))
+        self.assertEqual((r.status_code, r.json()["error"]), (429, "limit"))
+
+    def test_unknown_commit_asks_for_a_new_analysis(self):
+        error = chat.github.GitHubError("empty_repo", "x")
+        with mock.patch.object(chat.github, "fetch_tree", side_effect=error):
+            self.assertEqual(self.events(self.ask(None))[-1]["code"], "not_indexed")
+
+    def test_access_key(self):
+        with mock.patch.dict(os.environ, {"DEV_ACCESS_KEY": "k1"}):
+            self.assertEqual(self.ask(None).status_code, 401)
+            with mock.patch.object(index, "make_router", return_value=None):
+                r = self.client.post("/api/chat", headers={"x-access-key": "k1"},
+                                     json={"repoId": "o/r", "commitSha": SHA, "message": "hi"})
+        self.assertEqual(r.status_code, 200)

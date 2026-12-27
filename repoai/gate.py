@@ -71,12 +71,12 @@ def client_ip(headers, fallback):
     return ip.strip() or fallback or "unknown"
 
 
-def take_limit(store, uid, ip, now=None):
-    """Count one uncached run. Returns None if allowed, else seconds until the next hour."""
+def take_limit(store, uid, ip, now=None, bucket="lim", limit=LIMIT_PER_HOUR):
+    """Count one uncached run or chat question. Returns None if allowed, else seconds until the next hour."""
     now = time.time() if now is None else now
     who = "u:" + _hash(uid) if uid else "ip:" + _hash(ip)
-    n = _quiet(lambda: store.incr(f"lim:{who}:{int(now // 3600)}", ttl=3600), 0)
-    return int(3600 - now % 3600) + 1 if n > LIMIT_PER_HOUR else None
+    n = _quiet(lambda: store.incr(f"{bucket}:{who}:{int(now // 3600)}", ttl=3600), 0)
+    return int(3600 - now % 3600) + 1 if n > limit else None
 
 
 class Lock:

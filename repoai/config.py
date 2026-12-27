@@ -12,6 +12,10 @@ LOCK_TTL_S = 120
 BUSY_RETRY_S = 20
 LIMIT_PER_HOUR = 20              # uncached analyses per signed-in user, or per IP for guests
 USER_CHECK_TTL_S = 60
+CHAT_PER_HOUR = 40
+CHAT_FILES = 5                   # files read for one question
+CHAT_CONTEXT_CHARS = 12000       # kept small for the free-tier tokens-per-minute limits
+CHAT_CITE_LINES = 60             # a citation may not span more lines than this
 
 KEY_FILES = 30                   # how many key files the ranking returns
 MAX_SYMBOLS_PER_FILE = 200

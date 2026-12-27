@@ -16,13 +16,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
-from repoai import frontend_stream, gate, github, pipeline
+from repoai import chat, frontend_stream, gate, github, pipeline
 from repoai.urls import parse_github_url
 from repoai.ai import discovery
 from repoai.ai.providers import GeminiClient, GroqClient, clean_key
 from repoai.ai.router import Router
 from repoai.ai.store import get_store
-from repoai.config import BUSY_RETRY_S, VERSION
+from repoai.config import BUSY_RETRY_S, CHAT_PER_HOUR, VERSION
 
 BASE = Path(__file__).parent
 app = FastAPI(title="RepoAI v2", docs_url=None, redoc_url=None, openapi_url=None)
@@ -241,6 +241,37 @@ def analyze_repo(request: Request, body: AnalyzeBody):
             yield from frontend_stream.translate(ev)
 
     return ndjson(gate.record(events(), store, repo, sha, lock))
+
+
+class ChatBody(BaseModel):
+    repoId: str
+    commitSha: str
+    message: str
+    sessionId: str = ""
+    fileContext: str | None = None
+    history: list = []
+
+
+@app.post("/api/chat")
+def chat_route(body: ChatBody, request: Request):
+    if not access_ok(request):
+        return JSONResponse({"error": "bad_key"}, status_code=401)
+    parsed = parse_github_url(body.repoId)
+    message = body.message.strip()
+    if not parsed or not github.SHA_RE.match(body.commitSha) or not message or len(message) > 4000:
+        return JSONResponse({"error": "bad_request", "message": "A repository, commit and question are needed."}, status_code=400)
+    repo, sha = parsed[0], body.commitSha
+    history = [{"role": h["role"], "content": str(h.get("content", ""))[:4000]} for h in body.history[-8:]
+               if isinstance(h, dict) and h.get("role") in ("user", "assistant")]
+    store = shared_store()
+    uid = gate.user_id(store, request.headers.get("authorization"))
+    ip = gate.client_ip(request.headers, request.client.host if request.client else "")
+    wait = gate.take_limit(store, uid, ip, bucket="chat", limit=CHAT_PER_HOUR)
+    if wait:
+        return too_many("limit", "The hourly question limit is used up.", wait)
+    entry = gate.load(store, repo, sha) or {}
+    start_here = [s.get("path") for s in entry.get("repo", {}).get("startHere", [])]
+    return ndjson(chat.answer(repo, sha, message, history, body.fileContext, start_here, make_router()))
 
 
 def ndjson(events):
