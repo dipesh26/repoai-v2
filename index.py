@@ -16,13 +16,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
-from repoai import chat, frontend_stream, gate, github, pipeline
+from repoai import chat, frontend_stream, gate, github, local_summary, pipeline
 from repoai.urls import parse_github_url
 from repoai.ai import discovery
 from repoai.ai.providers import GeminiClient, GroqClient, clean_key
 from repoai.ai.router import Router
 from repoai.ai.store import get_store
-from repoai.config import BUSY_RETRY_S, CHAT_FILES, CHAT_PER_HOUR, LOCAL_FILE_CHARS, VERSION
+from repoai.config import BUSY_RETRY_S, CHAT_FILES, CHAT_PER_HOUR, LOCAL_FILE_CHARS, LOCAL_SUMMARY_FILES, LOCAL_SUMMARY_PER_HOUR, VERSION
 
 BASE = Path(__file__).parent
 app = FastAPI(title="RepoAI v2", docs_url=None, redoc_url=None, openapi_url=None)
@@ -312,6 +312,41 @@ def local_chat_route(body: LocalChatBody, request: Request):
         return limited
     files = {f.path: f.content for f in body.files}
     return ndjson(chat.answer_local(files, message, clean_history(body.history), body.fileContext, make_router()))
+
+
+class LocalSummaryBody(BaseModel):
+    name: str
+    paths: list[str]
+    files: list[LocalFile]
+
+
+@app.post("/api/summary/local")
+def local_summary_route(body: LocalSummaryBody, request: Request):
+    """Summary and README draft for a local folder. The file contents are not kept."""
+    if not access_ok(request):
+        return JSONResponse({"error": "bad_key"}, status_code=401)
+    name = body.name.strip()[:100]
+    every = body.paths + [f.path for f in body.files]
+    if (not name or len(body.paths) > 5000 or not 1 <= len(body.files) <= LOCAL_SUMMARY_FILES
+            or any(not p or len(p) > 300 or "\n" in p or "\r" in p for p in every)
+            or any(len(f.content) > LOCAL_FILE_CHARS for f in body.files)):
+        return JSONResponse({"error": "bad_request", "message": f"Send file names and 1 to {LOCAL_SUMMARY_FILES} text files."},
+                            status_code=400)
+    store = shared_store()
+    uid = gate.user_id(store, request.headers.get("authorization"))
+    ip = gate.client_ip(request.headers, request.client.host if request.client else "")
+    wait = gate.take_limit(store, uid, ip, bucket="sum", limit=LOCAL_SUMMARY_PER_HOUR)
+    if wait:
+        return too_many("limit", "The hourly summary limit is used up.", wait)
+    router = make_router()
+    if router is None:
+        return JSONResponse({"error": "ai_unavailable", "message": "The summary is not available right now."}, status_code=503)
+    try:
+        return local_summary.build(name, body.paths, {f.path: f.content for f in body.files}, get_extractor(), router)
+    except Exception as e:
+        print(f"local summary failed: {type(e).__name__}")
+        return JSONResponse({"error": "ai_unavailable", "message": "No summary could be written. Try again shortly."},
+                            status_code=503)
 
 
 def ndjson(events):

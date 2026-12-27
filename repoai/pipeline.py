@@ -249,6 +249,8 @@ def analyze(repo, ref="HEAD", budget_s=TIME_BUDGET_S, extractor=None, clock=time
                                 insights["claims"] = [{"text": f"{s['title']}: " + " ".join(s["items"]), "evidence": evidence}
                                                       for s in insights["summary"]]
                                 insights["modelLabel"] = ""          # no model name on the summary card
+                                if not readme_path:
+                                    insights["generatedReadme"] = summary.readme(repo.split("/")[-1], insights["summary"])
                             except Exception as err:
                                 insights.setdefault("errors", []).append(f"summary: {type(err).__name__}")
                             yield ev("insights", insights=insights)

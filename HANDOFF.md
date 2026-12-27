@@ -37,6 +37,8 @@ Local folder chat (27 Dec): POST /api/chat/local `{message, files:[{path,content
 
 Summary (27 Dec): user chose "balanced": `insights.summary = [{title, bullets, items[]}]` (6 sections, router stage `report`, larger model first). Sentences naming things that do not exist are removed; wording is not proven. No "AI-written" note, file list or model name on the card (user choice). `claims` carries the same text for older UI. CACHE_VERSION 3. NOT run with a real model. Local folders have no such summary yet.
 
+README draft + local summary (27 Dec, user request): GitHub repos with no README get `insights.generatedReadme` (built from the checked summary). POST /api/summary/local `{name, paths[], files[{path,content}] (1-12)}` -> `{summary, readme}` or 400/429/503; nothing stored. CACHE_VERSION 5. NOT run with a real model; frontend to connect (consent first).
+
 Order: 1 connect frontend, 2 limits/cache/Supabase check, 3 Go + longer budgets + saved results, 4 chat (+ AI split, verify endpoint), 5 C/C++ then Linux and TensorFlow, 6 other languages. Demo 31 Dec, freeze 28 Dec.
 
 Not done: browser test of the new frontend and CORS, Go/C/C++, longer budgets, saved results, cache, limits, chat, AI split, verify endpoint. The AI `purpose` text is not verified. 936 React files had syntax errors.

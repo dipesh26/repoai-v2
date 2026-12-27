@@ -6,7 +6,7 @@ SCHEMA = 1
 MAX_FILE_BYTES = 256 * 1024      # larger code files are listed but not read
 TIME_BUDGET_S = 150.0            # download plus read budget; after it, analysis is partial (leaves room for AI under 300 s)
 PROGRESS_EVERY_S = 1.5           # minimum seconds between progress events
-CACHE_VERSION = "4"              # raise this whenever a change alters analysis results
+CACHE_VERSION = "5"              # raise this whenever a change alters analysis results
 CACHE_TTL_S = 7 * 24 * 3600
 LOCK_TTL_S = 120
 BUSY_RETRY_S = 20
@@ -15,6 +15,8 @@ USER_CHECK_TTL_S = 60
 CHAT_PER_HOUR = 40
 CHAT_FILES = 5                   # files read for one question
 CHAT_CONTEXT_CHARS = 12000       # kept small for the free-tier tokens-per-minute limits
+LOCAL_SUMMARY_FILES = 12         # files a browser may send to summarise a local folder
+LOCAL_SUMMARY_PER_HOUR = 20
 LOCAL_FILE_CHARS = 100_000       # most text accepted for one file sent from a local folder
 CHAT_CITE_LINES = 60             # a citation may not span more lines than this
 

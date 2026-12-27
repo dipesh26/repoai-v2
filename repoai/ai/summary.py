@@ -115,3 +115,18 @@ def write(router, repo_obj, ctx):
     if not sections or sections[0]["title"] != "What it is":
         raise ValueError("the summary could not be used")
     return sections, reply.model
+
+
+def readme(name, sections):
+    """A README draft made from the checked sections. No further model call."""
+    out = [f"# {name}", ""]
+    for s in sections:
+        if s["title"] != "What it is":
+            out += [f"## {s['title']}", ""]
+        for item in s["items"]:
+            out.append(f"- {item}" if s["bullets"] else item)
+            if not s["bullets"]:
+                out.append("")
+        if s["bullets"]:
+            out.append("")
+    return "\n".join(out).strip() + "\n"
