@@ -26,6 +26,10 @@ class Summary(unittest.TestCase):
         self.assertEqual(sections[2]["items"], ["`src/app/main.py` reads from `src/db.py`."])
         self.assertEqual(removed, 2)
 
+    def test_emphasis_marks_are_removed_but_patterns_kept(self):
+        sections, _ = summary.clean("## What it is\nA *manifest* lists `*.py` and `*.go` files.", ["a.py"], set(), "*.py *.go")
+        self.assertEqual(sections[0]["items"], ["A manifest lists `*.py` and `*.go` files."])
+
     def test_material_stays_small_and_skips_test_folders(self):
         files = {"README.md": b"# Demo\n" + b"words " * 3000, "src/a.py": b"x = 1\n" * 500, "tests/t.py": b"SECRET_IN_TEST = 1"}
         repo = {"topFolders": [{"name": "src", "fileCount": 1}], "languageBreakdown": [{"language": "Python", "share": 100}]}

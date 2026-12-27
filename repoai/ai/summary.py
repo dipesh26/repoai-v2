@@ -64,7 +64,9 @@ def prompt(repo, facts):
         f"Use exactly these headings, in this order:\n{headings}\n"
         "Under 'What it is' write 2 to 4 sentences saying what it does and who uses it. Under 'What it can do', "
         "'How it is organised' and 'Where to start' use bullet lines starting with '- '. Under 'How it works' describe "
-        "the flow between the main parts in 3 to 6 sentences. Put file, folder, function and package names in "
+        "the flow between the main parts in 3 to 6 sentences. Say how two parts talk to each other only if the "
+        "material shows it; sharing code or a folder is not communication. Under 'Where to start' give 3 to 5 files "
+        "or folders from the material to read first, each with the reason; no install, clone or build commands. Put file, folder, function and package names in "
         "backticks, copied exactly from the material. No other headings, tables or code blocks. No em dashes. "
         "About 300 words in total.\n\nMATERIAL\n" + facts + "\n")
 
@@ -93,7 +95,7 @@ def clean(answer, paths, symbols, facts):
         bullet = line.startswith(("- ", "* ", "• "))
         body = line[2:].strip() if bullet else line
         kept = []
-        for sentence in re.split(r"(?<=[.!?])\s+(?=[A-Z`\"*])", body.replace("**", "")):
+        for sentence in re.split(r"(?<=[.!?])\s+(?=[A-Z`\"*])", re.sub(r"(?<![\w*`])\*([^*\n`]+)\*(?![\w*])", r"\1", body.replace("**", ""))):
             used = TICK.findall(sentence) + [n for n in CODEISH.findall(TICK.sub(" ", sentence)) if n not in NAMES_OK]
             if all(_known(n, names, facts) for n in used):
                 kept.append(sentence)
