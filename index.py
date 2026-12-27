@@ -22,7 +22,7 @@ from repoai.ai import discovery
 from repoai.ai.providers import GeminiClient, GroqClient, clean_key
 from repoai.ai.router import Router
 from repoai.ai.store import get_store
-from repoai.config import BUSY_RETRY_S, CHAT_PER_HOUR, VERSION
+from repoai.config import BUSY_RETRY_S, CHAT_FILES, CHAT_PER_HOUR, LOCAL_FILE_CHARS, VERSION
 
 BASE = Path(__file__).parent
 app = FastAPI(title="RepoAI v2", docs_url=None, redoc_url=None, openapi_url=None)
@@ -261,17 +261,57 @@ def chat_route(body: ChatBody, request: Request):
     if not parsed or not github.SHA_RE.match(body.commitSha) or not message or len(message) > 4000:
         return JSONResponse({"error": "bad_request", "message": "A repository, commit and question are needed."}, status_code=400)
     repo, sha = parsed[0], body.commitSha
-    history = [{"role": h["role"], "content": str(h.get("content", ""))[:4000]} for h in body.history[-8:]
-               if isinstance(h, dict) and h.get("role") in ("user", "assistant")]
+    history = clean_history(body.history)
     store = shared_store()
-    uid = gate.user_id(store, request.headers.get("authorization"))
-    ip = gate.client_ip(request.headers, request.client.host if request.client else "")
-    wait = gate.take_limit(store, uid, ip, bucket="chat", limit=CHAT_PER_HOUR)
-    if wait:
-        return too_many("limit", "The hourly question limit is used up.", wait)
+    limited = chat_limit(store, request)
+    if limited:
+        return limited
     entry = gate.load(store, repo, sha) or {}
     start_here = [s.get("path") for s in entry.get("repo", {}).get("startHere", [])]
     return ndjson(chat.answer(repo, sha, message, history, body.fileContext, start_here, make_router()))
+
+
+def clean_history(history):
+    return [{"role": h["role"], "content": str(h.get("content", ""))[:4000]} for h in history[-8:]
+            if isinstance(h, dict) and h.get("role") in ("user", "assistant")]
+
+
+def chat_limit(store, request):
+    """Count one question. Returns the 429 reply when the hourly limit is used up, else None."""
+    uid = gate.user_id(store, request.headers.get("authorization"))
+    ip = gate.client_ip(request.headers, request.client.host if request.client else "")
+    wait = gate.take_limit(store, uid, ip, bucket="chat", limit=CHAT_PER_HOUR)
+    return too_many("limit", "The hourly question limit is used up.", wait) if wait else None
+
+
+class LocalFile(BaseModel):
+    path: str
+    content: str
+
+
+class LocalChatBody(BaseModel):
+    message: str
+    files: list[LocalFile]
+    sessionId: str = ""
+    fileContext: str | None = None
+    history: list = []
+
+
+@app.post("/api/chat/local")
+def local_chat_route(body: LocalChatBody, request: Request):
+    """Chat about a local folder. The file contents are used for this answer only."""
+    if not access_ok(request):
+        return JSONResponse({"error": "bad_key"}, status_code=401)
+    message = body.message.strip()
+    bad_path = any(not f.path or len(f.path) > 300 or any(x in f.path for x in ("\n", "\r", "[[", "]]")) for f in body.files)
+    if (not message or len(message) > 4000 or not body.files or len(body.files) > CHAT_FILES or bad_path
+            or any(len(f.content) > LOCAL_FILE_CHARS for f in body.files)):
+        return JSONResponse({"error": "bad_request", "message": f"Send a question and 1 to {CHAT_FILES} text files."}, status_code=400)
+    limited = chat_limit(shared_store(), request)
+    if limited:
+        return limited
+    files = {f.path: f.content for f in body.files}
+    return ndjson(chat.answer_local(files, message, clean_history(body.history), body.fileContext, make_router()))
 
 
 def ndjson(events):

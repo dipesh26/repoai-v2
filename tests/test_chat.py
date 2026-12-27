@@ -119,3 +119,47 @@ class ChatApi(unittest.TestCase):
                 r = self.client.post("/api/chat", headers={"x-access-key": "k1"},
                                      json={"repoId": "o/r", "commitSha": SHA, "message": "hi"})
         self.assertEqual(r.status_code, 200)
+
+
+@unittest.skipUnless(HAVE, "fastapi and httpx are not installed")
+class LocalChatApi(unittest.TestCase):
+    CODE = "def login_user(name):\n    return check_token(name)"
+
+    def setUp(self):
+        self.client = TestClient(index.app)
+        os.environ.pop("DEV_ACCESS_KEY", None)
+        self.store = MemoryStore()
+        p = mock.patch.object(index, "_store", self.store)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def ask(self, router, files):
+        with mock.patch.object(index, "make_router", return_value=router):
+            return self.client.post("/api/chat/local", json={"message": "how does login work", "files": files})
+
+    def events(self, r):
+        return [json.loads(x) for x in r.text.splitlines() if x]
+
+    def test_checked_answer_from_sent_files_and_nothing_is_stored(self):
+        router = FakeRouter("`login_user` calls `check_token`. [[app/auth.py:1-2]]\n`wipe` runs. [[app/auth.py:1]]")
+        events = self.events(self.ask(router, [{"path": "app/auth.py", "content": self.CODE}]))
+        self.assertEqual("".join(e["content"] for e in events if e["type"] == "token"), "`login_user` calls `check_token`. ")
+        self.assertEqual(events[-1]["type"], "done")
+        self.assertFalse(any("check_token" in str(v) for v in self.store.d.values()))
+
+    def test_secrets_never_reach_the_model(self):
+        router = FakeRouter("UNKNOWN")
+        fake_key = "AIza" + "x" * 35
+        self.ask(router, [{"path": ".env", "content": "A=hidden1"}, {"path": "c.py", "content": f"K='{fake_key}'"},
+                          {"path": "ok.py", "content": self.CODE}])
+        sent = router.prompts[0][1]
+        self.assertNotIn("hidden1", sent)
+        self.assertNotIn(fake_key, sent)
+        self.assertIn("ok.py", sent)
+        only_secret = self.events(self.ask(router, [{"path": ".env.local", "content": "A=1"}]))
+        self.assertEqual(only_secret[-1]["code"], "no_files")
+
+    def test_size_and_count_limits(self):
+        one = {"path": "a.py", "content": "x = 1"}
+        for files in ([], [one] * 6, [{"path": "a.py", "content": "x" * 100_001}], [{"path": "a\n=== FILE b", "content": "x"}]):
+            self.assertEqual(self.ask(None, files).status_code, 400)

@@ -33,6 +33,8 @@ Kubernetes live on Vercel (27 Dec, one run, AI off): 44.2 s end to end, 18,356 o
 
 Chat (27 Dec): POST /api/chat written in `repoai/chat.py`; 176 tests pass with fakes. NOT run against real models or Vercel. Picks files by path (not content search), router stage `chat` (Groq first, Gemini small fallback), 40 questions/hour. A sentence shows only with a valid citation and code names found in the cited lines; `check.removedSentences` counts the rest. Own-key chat is off; own-key verify endpoint not built. Own-key summary still only checks that the evidence file exists. Frontend still to connect.
 
+Local folder chat (27 Dec): POST /api/chat/local `{message, files:[{path,content}] (1-5, 100k chars each), fileContext?, history?, sessionId?}`, same events as /api/chat. Contents are not cached, stored or logged; .env and key-like files are dropped. Browser must ask consent, choose files (searching contents) and skip secrets. NOT run live; frontend to connect.
+
 Order: 1 connect frontend, 2 limits/cache/Supabase check, 3 Go + longer budgets + saved results, 4 chat (+ AI split, verify endpoint), 5 C/C++ then Linux and TensorFlow, 6 other languages. Demo 31 Dec, freeze 28 Dec.
 
 Not done: browser test of the new frontend and CORS, Go/C/C++, longer budgets, saved results, cache, limits, chat, AI split, verify endpoint. The AI `purpose` text is not verified. 936 React files had syntax errors.
