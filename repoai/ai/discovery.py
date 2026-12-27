@@ -45,6 +45,8 @@ def build_chains(infos):
         # The big 20-a-day models are kept for testing and evaluation (decision 31), so the public overview
         # starts with the two 500-a-day Lite models and only falls back to the big ones.
         "overview": main + g["large"] + rest + q["large"],
+        # The plain-language summary: larger models first, small ones when their daily quota is used up.
+        "report": q["large"] + g["large"] + main + rest,
         "chat": q["large"] + q["small"] + g["small"],
     }
 

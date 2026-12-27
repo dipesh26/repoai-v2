@@ -241,7 +241,17 @@ def analyze(repo, ref="HEAD", budget_s=TIME_BUDGET_S, extractor=None, clock=time
                     for e in tasks.run_ai(router, ctx, pins=ai_pins):
                         kind = e.pop("event")
                         if kind == "ai" and emit == "frontend":
-                            yield ev("insights", insights=frontend_map.insights_from_ai(e["ai"], paths, indeg, readme_path))
+                            insights = frontend_map.insights_from_ai(e["ai"], paths, indeg, readme_path)
+                            try:
+                                from .ai import summary
+                                insights["summary"], _ = summary.write(router, repo_obj, ctx)
+                                evidence = readme_path or "repository"
+                                insights["claims"] = [{"text": f"{s['title']}: " + " ".join(s["items"]), "evidence": evidence}
+                                                      for s in insights["summary"]]
+                                insights["modelLabel"] = ""          # no model name on the summary card
+                            except Exception as err:
+                                insights.setdefault("errors", []).append(f"summary: {type(err).__name__}")
+                            yield ev("insights", insights=insights)
                         else:
                             yield ev(kind, **e)
                 except Exception as e:
