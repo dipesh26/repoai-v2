@@ -14,7 +14,7 @@ from collections import Counter
 from datetime import datetime, timezone
 
 from . import frontend_map, github, graph, resolve
-from .config import (LANG_BY_EXT, LOW_PRIORITY_DIRS, MAX_FILE_BYTES, PROGRESS_EVERY_S, SCHEMA,
+from .config import (LANG_BY_EXT, LOW_PRIORITY_DIRS, MAX_FILE_BYTES, MIN_FILES_FOR_AI, PROGRESS_EVERY_S, SCHEMA,
                      ST_BUDGET, ST_LINK, ST_NOT_CODE, ST_NOT_IN_ARCHIVE, ST_PARSE_ERROR, ST_PARSED,
                      ST_TOO_LARGE, TIME_BUDGET_S, VERSION)
 from .extract import Extractor
@@ -28,7 +28,7 @@ STATUS_NAMES = {ST_NOT_CODE: "not_code", ST_PARSED: "read", ST_TOO_LARGE: "too_l
 def priority(path):
     """Read shallow, non-test files first."""
     parts = path.split("/")
-    low = any(d in LOW_PRIORITY_DIRS for d in parts[:-1]) or os.path.basename(path).startswith("test_")
+    low = any(d in LOW_PRIORITY_DIRS for d in parts[:-1]) or os.path.basename(path).startswith("test_") or path.endswith("_test.go")
     return (1 if low else 0, path.count("/"), path)
 
 
@@ -103,9 +103,9 @@ def analyze(repo, ref="HEAD", budget_s=TIME_BUDGET_S, extractor=None, clock=time
             config_text = {}
             for q in paths:
                 base = posixpath.basename(q)
-                is_cfg = (base == "package.json" or base == "jsconfig.json"
+                is_cfg = (base in ("package.json", "jsconfig.json", "go.mod")
                           or (base.startswith("tsconfig") and base.endswith(".json")) or q in frontend_map.ROOT_RAW)
-                if is_cfg and "node_modules/" not in q and q in members and size_of[q] <= 200_000 and len(config_text) < 600:
+                if is_cfg and "node_modules/" not in q and "vendor/" not in q and q in members and size_of[q] <= 200_000 and len(config_text) < 600:
                     try:
                         config_text[q] = z.read(members[q]).decode("utf-8", "replace")
                     except Exception:
@@ -134,7 +134,7 @@ def analyze(repo, ref="HEAD", budget_s=TIME_BUDGET_S, extractor=None, clock=time
 
         yield ev("stage", stage="linking")
         t = clock()
-        index = resolve.PathIndex(paths, config_text)
+        index = resolve.PathIndex(paths, config_text, size_of)
         linked = resolve.link_detailed(index, facts, lang_of)
         edges, ext_by_file, externals, stdlib, unresolved = linked.edges, linked.ext_by_file, linked.externals, linked.stdlib, linked.unresolved
         key_files = graph.rank_key_files(paths, edges)
@@ -167,12 +167,17 @@ def analyze(repo, ref="HEAD", budget_s=TIME_BUDGET_S, extractor=None, clock=time
             total_other = sum(other.values())
             top = ", ".join(f"{name} {n:,}" for name, n in list(other.items())[:6])
             if supported_files == 0:
-                notes.insert(0, "No Python, JavaScript or TypeScript files were found, so no dependency map could be built. "
+                notes.insert(0, "No Python, JavaScript, TypeScript or Go files were found, so no dependency map could be built. "
                                 f"The code here is in other languages ({top}), which RepoAI does not read yet.")
             elif total_other >= max(25, supported_files // 4):
-                notes.append("RepoAI reads Python, JavaScript and TypeScript for now. This repository also has "
+                notes.append("RepoAI reads Python, JavaScript, TypeScript and Go for now. This repository also has "
                              f"{total_other:,} files in other languages ({top}). They are listed but not read, "
                              "so the dependency map and symbols leave them out.")
+        if "go" in {lang_of[p] for p in facts}:
+            notes.append("Go imports name a folder (a package). The map links each one to a single main file in that folder.")
+        skip_ai = emit == "frontend" and router is not None and len(facts) < MIN_FILES_FOR_AI
+        if skip_ai:
+            notes.append("There is too little code here for a reliable AI overview, so none was written.")
         info = extractor.info()
         used = {lang_of[p] for p in facts}
         for lang in sorted(used):
@@ -222,7 +227,9 @@ def analyze(repo, ref="HEAD", budget_s=TIME_BUDGET_S, extractor=None, clock=time
                 yield ev("repo", repo=repo_obj)
             else:
                 yield ev("result", result=result)
-            if router is not None:
+            if skip_ai:
+                yield ev("insights", insights={"claims": [], "folderDescriptions": {}, "modelLabel": "", "errors": []})
+            elif router is not None:
                 from .ai import tasks
                 t_ai = clock()
                 try:

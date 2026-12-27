@@ -115,18 +115,18 @@ class PipelineTests(unittest.TestCase):
 
     def test_unread_languages_are_reported(self):
         files = {"README.md": b"# r\n", "app.py": b"import os\n"}
-        files.update({f"cmd/m{i}.go": b"package main\n" for i in range(30)})
+        files.update({f"cmd/m{i}.rb": b"x = 1\n" for i in range(30)})
         with MockGitHub(files) as m:
             r = result_of(run(m))
-        self.assertEqual(r["unsupported"], {"Go": 30})
-        self.assertTrue(any("30 files in other languages (Go 30)" in n for n in r["notes"]))
+        self.assertEqual(r["unsupported"], {"Ruby": 30})
+        self.assertTrue(any("30 files in other languages (Ruby 30)" in n for n in r["notes"]))
 
     def test_repo_with_nothing_readable_says_so_first(self):
         files = {"README.md": b"# r\n"}
-        files.update({f"pkg/f{i}.go": b"package x\n" for i in range(5)})
+        files.update({f"pkg/f{i}.rb": b"x = 1\n" for i in range(5)})
         with MockGitHub(files) as m:
             r = result_of(run(m))
-        self.assertTrue(r["notes"][0].startswith("No Python, JavaScript or TypeScript files were found"))
+        self.assertTrue(r["notes"][0].startswith("No Python, JavaScript, TypeScript or Go files were found"))
         self.assertEqual(r["edges"], [])
 
     def test_archive_size_is_reported(self):

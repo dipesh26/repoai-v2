@@ -112,7 +112,34 @@ def _js_fallback(data):
     return Facts(imports, symbols[:MAX_SYMBOLS_PER_FILE], False, text.count("\n") + 1)
 
 
+_GO_IMPORT = re.compile(r'''^import\s*(?:\(([^)]*)\)|(?:[\w.]+\s+)?"([^"\n]+)")''', re.M)
+_GO_SYMBOLS = [("function", re.compile(r"^func\s+([A-Za-z_]\w*)", re.M)),
+               ("method", re.compile(r"^func\s*\([^)]*\)\s*([A-Za-z_]\w*)", re.M)),
+               ("type", re.compile(r"^type\s+([A-Za-z_]\w*)", re.M))]
+
+
+def _go_fallback(data):
+    text = data.decode("utf-8", "replace")
+    imports, symbols = [], []
+    for m in _GO_IMPORT.finditer(text):
+        line = text.count("\n", 0, m.start()) + 1
+        if m.group(2):
+            imports.append(ImportRef(m.group(2), 0, (), line))
+        else:
+            for offset, row in enumerate(m.group(1).split("\n")):
+                hit = re.match(r'''\s*(?:[\w.]+\s+)?"([^"]+)"''', row)
+                if hit:
+                    imports.append(ImportRef(hit.group(1), 0, (), line + offset))
+    for kind, rx in _GO_SYMBOLS:
+        for m in rx.finditer(text):
+            symbols.append(Symbol(m.group(1), kind, text.count("\n", 0, m.start()) + 1))
+    symbols.sort(key=lambda s: s.line)
+    return Facts(imports, symbols[:MAX_SYMBOLS_PER_FILE], False, text.count("\n") + 1)
+
+
 def fallback_extract(lang, data):
+    if lang == "go":
+        return _go_fallback(data)
     return _py_fallback(data) if lang == "python" else _js_fallback(data)
 
 
@@ -148,7 +175,7 @@ def _statement_imports(text, line):
 
 
 class TreeSitterBackend:
-    LANGS = ("python", "javascript", "typescript", "tsx")
+    LANGS = ("python", "javascript", "typescript", "tsx", "go")
 
     def __init__(self):
         from tree_sitter import Language, Parser  # raises ImportError if not installed
@@ -169,6 +196,9 @@ class TreeSitterBackend:
         elif lang == "javascript":
             import tree_sitter_javascript as m
             lang_obj = m.language()
+        elif lang == "go":
+            import tree_sitter_go as m
+            lang_obj = m.language()
         elif lang == "typescript":
             import tree_sitter_typescript as m
             lang_obj = m.language_typescript()
@@ -182,7 +212,7 @@ class TreeSitterBackend:
 
     def versions(self):
         out = {}
-        for pkg in ("tree-sitter", "tree-sitter-python", "tree-sitter-javascript", "tree-sitter-typescript"):
+        for pkg in ("tree-sitter", "tree-sitter-python", "tree-sitter-javascript", "tree-sitter-typescript", "tree-sitter-go"):
             try:
                 out[pkg] = metadata.version(pkg)
             except Exception:
@@ -191,7 +221,7 @@ class TreeSitterBackend:
 
     def extract(self, lang, data):
         root = self.parsers[lang].parse(data).root_node
-        facts = _py_ts(root) if lang == "python" else _js_ts(root)
+        facts = {"python": _py_ts, "go": _go_ts}.get(lang, _js_ts)(root)
         facts.syntax_error = bool(getattr(root, "has_error", False))
         facts.lines = data.count(b"\n") + 1
         return facts
@@ -258,6 +288,32 @@ def _js_ts(root):
     return Facts(imports, symbols[:MAX_SYMBOLS_PER_FILE])
 
 
+def _go_ts(root):
+    imports, symbols = [], []
+    for ch in root.children:
+        if ch.type == "import_declaration":
+            stack = [ch]
+            while stack:
+                node = stack.pop()
+                if node.type == "import_spec":
+                    path = _text(node.child_by_field_name("path")).strip('"`')
+                    imports.append(ImportRef(path, 0, (), node.start_point[0] + 1))
+                else:
+                    stack.extend(node.children)
+        elif ch.type == "function_declaration":
+            symbols.append(Symbol(_text(ch.child_by_field_name("name")), "function", ch.start_point[0] + 1))
+        elif ch.type == "method_declaration":
+            receiver = re.findall(r"[A-Za-z_]\w*", _text(ch.child_by_field_name("receiver")).split("[")[0])
+            symbols.append(Symbol(_text(ch.child_by_field_name("name")), "method", ch.start_point[0] + 1,
+                                  receiver[-1] if receiver else ""))
+        elif ch.type == "type_declaration":
+            for spec in ch.children:
+                if spec.type in ("type_spec", "type_alias"):
+                    symbols.append(Symbol(_text(spec.child_by_field_name("name")), "type", spec.start_point[0] + 1))
+    imports.sort(key=lambda i: i.line)
+    return Facts(imports, symbols[:MAX_SYMBOLS_PER_FILE])
+
+
 # ---------------------------------------------------------------- selector
 class Extractor:
     """Uses tree-sitter where it works and the fallback everywhere else."""
@@ -282,7 +338,7 @@ class Extractor:
         return fallback_extract(lang, data)
 
     def info(self):
-        langs = ("python", "javascript", "typescript", "tsx")
+        langs = TreeSitterBackend.LANGS
         return {
             "parsers": {lang: self.backend_for(lang) for lang in langs},
             "tree_sitter_versions": self.ts.versions() if self.ts else None,

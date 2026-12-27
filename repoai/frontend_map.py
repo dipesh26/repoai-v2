@@ -11,7 +11,7 @@ from collections import Counter, defaultdict
 from datetime import datetime, timezone
 
 from . import techdebt
-from .config import ENTRY_NAMES, MANIFESTS
+from .config import ENTRY_NAMES, LANG_BY_EXT, MANIFESTS, OTHER_LANGS
 
 SRC_LANG = {
     ".ts": "TypeScript", ".tsx": "TypeScript", ".mts": "TypeScript", ".cts": "TypeScript",
@@ -316,6 +316,12 @@ def _evidence(paths_in_component, paths, indeg):
     return ""
 
 
+def _has_code(path, paths):
+    code = set(LANG_BY_EXT) | set(OTHER_LANGS)
+    top = path.strip("/")
+    return any((p == top or p.startswith(top + "/")) and posixpath.splitext(p)[1].lower() in code for p in paths)
+
+
 def insights_from_ai(ai, paths, indeg, readme_path):
     """ai is the `ai` event payload from the AI stage. Returns the RepoSummaryInsights object plus extras."""
     ov = ai.get("overview")
@@ -324,10 +330,9 @@ def insights_from_ai(ai, paths, indeg, readme_path):
     label = (ov or {}).get("model") or (sorted(models)[0] if models else "RepoAI AI")
     claims, folder_desc = [], {}
     if ov:
-        first = readme_path or (ov["start_here"][0]["path"] if ov.get("start_here") else "")
-        if ov.get("purpose") and first:
-            claims.append({"text": ov["purpose"], "evidence": first})
         for c in ov.get("components", []):
+            if not any(_has_code(x, paths) for x in c["paths"]):
+                continue              # a "component" made only of documents is not a part of the program
             ev = _evidence(c["paths"], paths, indeg)
             text = f"{c['name']}: {c['description']}" if c.get("description") else c["name"]
             if ev:

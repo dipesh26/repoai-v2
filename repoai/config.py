@@ -6,7 +6,7 @@ SCHEMA = 1
 MAX_FILE_BYTES = 256 * 1024      # larger code files are listed but not read
 TIME_BUDGET_S = 40.0             # download plus read budget; after it, analysis is partial
 PROGRESS_EVERY_S = 1.5           # minimum seconds between progress events
-CACHE_VERSION = "1"              # raise this whenever a change alters analysis results
+CACHE_VERSION = "2"              # raise this whenever a change alters analysis results
 CACHE_TTL_S = 7 * 24 * 3600
 LOCK_TTL_S = 120
 BUSY_RETRY_S = 20
@@ -15,12 +15,14 @@ USER_CHECK_TTL_S = 60
 
 KEY_FILES = 30                   # how many key files the ranking returns
 MAX_SYMBOLS_PER_FILE = 200
+MIN_FILES_FOR_AI = 3             # with less code than this, an AI overview has too little to stand on
 
 LANG_BY_EXT = {
     ".py": "python",
     ".js": "javascript", ".jsx": "javascript", ".mjs": "javascript", ".cjs": "javascript",
     ".ts": "typescript", ".mts": "typescript", ".cts": "typescript",
     ".tsx": "tsx",
+    ".go": "go",
 }
 
 BINARY_EXT = {
@@ -36,7 +38,7 @@ MANIFESTS = {
 }
 
 ENTRY_NAMES = {
-    "main.py", "app.py", "__main__.py", "manage.py", "wsgi.py", "asgi.py", "cli.py",
+    "main.go", "main.py", "app.py", "__main__.py", "manage.py", "wsgi.py", "asgi.py", "cli.py",
     "index.js", "index.ts", "index.tsx", "main.js", "main.ts", "server.js", "server.ts",
     "app.js", "app.ts", "app.tsx", "app.jsx", "main.tsx", "main.jsx", "index.jsx", "index.mjs", "main.mjs", "server.mjs",
 }
@@ -49,7 +51,7 @@ ST_NOT_CODE, ST_PARSED, ST_TOO_LARGE, ST_NOT_IN_ARCHIVE, ST_PARSE_ERROR, ST_BUDG
 
 # Common code extensions in languages RepoAI does not read yet. Used only to tell the user what was left out.
 OTHER_LANGS = {
-    ".go": "Go", ".java": "Java", ".kt": "Kotlin", ".rs": "Rust", ".c": "C", ".h": "C and C++ headers",
+    ".java": "Java", ".kt": "Kotlin", ".rs": "Rust", ".c": "C", ".h": "C and C++ headers",
     ".cc": "C++", ".cpp": "C++", ".cs": "C#", ".rb": "Ruby", ".php": "PHP", ".swift": "Swift",
     ".scala": "Scala", ".m": "Objective-C", ".sh": "Shell", ".bash": "Shell", ".sql": "SQL", ".dart": "Dart",
     ".lua": "Lua", ".r": "R", ".ex": "Elixir", ".exs": "Elixir", ".erl": "Erlang", ".hs": "Haskell",

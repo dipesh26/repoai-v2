@@ -2,6 +2,7 @@
 The git file list is the authority for which files exist."""
 import json
 import posixpath
+import re
 import sys
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
@@ -20,7 +21,7 @@ STDLIB = set(getattr(sys, "stdlib_module_names", ()))
 
 
 class PathIndex:
-    def __init__(self, paths, config=None):
+    def __init__(self, paths, config=None, sizes=None):
         """config: {repo path: text} for tsconfig.json, jsconfig.json and package.json files (optional)."""
         self.paths = paths
         self.set = set(paths)
@@ -29,6 +30,7 @@ class PathIndex:
         self.internal_tops = set()
         self._build_python()
         config = config or {}
+        self._build_go(config, sizes or {})
         self.tsconfigs = build_tsconfigs(config)
         self._cfg_cache = {}
         self.workspaces, self.pkg_entries = {}, {}
@@ -43,6 +45,55 @@ class PathIndex:
             if isinstance(name, str) and name and name not in self.workspaces:
                 self.workspaces[name] = posixpath.dirname(p)
                 self.pkg_entries[name] = [obj[k] for k in ("source", "module", "main", "types") if isinstance(obj.get(k), str)]
+
+    # ------------------------------------------------------------ go
+    def _build_go(self, config, sizes):
+        """A Go import names a package (a folder). Each edge points to one main file of that folder."""
+        self.go_modules, self.go_dirs, self.go_sizes = {}, defaultdict(list), sizes
+        for p in self.paths:
+            if p.endswith(".go") and not p.endswith("_test.go"):
+                self.go_dirs[posixpath.dirname(p)].append(p)
+        mods = sorted((p for p in config if posixpath.basename(p) == "go.mod" and "vendor/" not in p),
+                      key=lambda p: (p.count("/"), p))
+        for p in mods:
+            m = re.search(r'^module\s+"?([^\s"]+)', config[p], re.M)
+            if m:
+                self.go_modules.setdefault(m.group(1), posixpath.dirname(p))
+        for p in mods:          # replace directives that point to a folder in this repository
+            for name, target in re.findall(r"^\s*(?:replace\s+)?([\w./~-]+)(?:\s+v[\w.+-]+)?\s+=>\s+(\.{1,2}/\S*)", config[p], re.M):
+                d = posixpath.normpath(posixpath.join(posixpath.dirname(p), target))
+                if not d.startswith(".."):
+                    self.go_modules.setdefault(name, "" if d == "." else d)
+
+    def _go_main_file(self, directory):
+        files = self.go_dirs.get(directory)
+        if not files:
+            return None
+        base = posixpath.basename(directory)
+        for name in (base + ".go", "types.go"):
+            if posixpath.join(directory, name) in files:
+                return posixpath.join(directory, name)
+
+        def plain(p):
+            n = posixpath.basename(p)
+            return not (n == "doc.go" or n.startswith("zz_") or n.endswith((".pb.go", "_generated.go")))
+
+        return sorted([p for p in files if plain(p)] or files, key=lambda p: (-self.go_sizes.get(p, 0), p))[0]
+
+    def resolve_go(self, src, spec):
+        if spec == "C":
+            return []
+        for name in sorted(self.go_modules, key=len, reverse=True):
+            if spec == name or spec.startswith(name + "/"):
+                directory = posixpath.join(self.go_modules[name], spec[len(name):].lstrip("/")).rstrip("/")
+                hit = self._go_main_file(directory)
+                if hit:
+                    return [("internal", hit)] if hit != src else []
+                return [("unresolved", "go package not found in file list")]
+        parts = spec.split("/")
+        if "." not in parts[0]:
+            return [("stdlib", parts[0])]
+        return [("external", "/".join(parts[:3 if parts[0] in ("github.com", "gitlab.com", "bitbucket.org", "golang.org") else 2]))]
 
     def _register(self, dotted, path):
         if dotted and path not in self.py_modules[dotted]:
@@ -249,7 +300,12 @@ def link_detailed(index, facts_by_path, lang_by_path):
         lang = lang_by_path[src]
         seen_ext, seen_std = set(), set()
         for ref in facts.imports:
-            results = index.resolve_python(src, ref) if lang == "python" else index.resolve_js(src, ref.module)
+            if lang == "python":
+                results = index.resolve_python(src, ref)
+            elif lang == "go":
+                results = index.resolve_go(src, ref.module)
+            else:
+                results = index.resolve_js(src, ref.module)
             for kind, value in results:
                 if kind == "internal":
                     edges.add((src, value))

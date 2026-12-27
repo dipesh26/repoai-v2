@@ -27,6 +27,8 @@ Decisions:
 Step 2 (26 Dec): code written in `repoai/gate.py`; 161 tests pass with fakes (GitHub, Supabase, Upstash). NOT run on Vercel or against real Upstash/Supabase.
 `/api/repos/analyze` body also takes `fresh` (frontend `?fresh=1` still to do). Cache key repo+commit, 7 days; raise CACHE_VERSION in config when results change. Only complete results are saved. One uncached run (429 busy), 20 uncached runs/hour per user or guest IP (429 limit). A bad or expired token counts as a guest. Old GET analyze endpoints are closed on Vercel once DEV_ACCESS_KEY is removed.
 
+Step 3a (26 Dec): Go is read and linked (go.mod modules and local replace; one main file per package). Fewer than 3 readable files: no AI overview. The AI `purpose` is no longer a claim; a component made only of documents is dropped; "no tests" only when there is code. CACHE_VERSION 2. 167 tests pass. Kubernetes in the build sandbox (not Vercel, one run): 32,133 files, 18,356 read, 21 s. Still to do: 3b longer time budgets, 3c saved results.
+
 Order: 1 connect frontend, 2 limits/cache/Supabase check, 3 Go + longer budgets + saved results, 4 chat (+ AI split, verify endpoint), 5 C/C++ then Linux and TensorFlow, 6 other languages. Demo 31 Dec, freeze 28 Dec.
 
 Not done: browser test of the new frontend and CORS, Go/C/C++, longer budgets, saved results, cache, limits, chat, AI split, verify endpoint. The AI `purpose` text is not verified. 936 React files had syntax errors.

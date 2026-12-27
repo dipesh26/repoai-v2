@@ -75,8 +75,7 @@ class MapperTests(unittest.TestCase):
         ins = fm.insights_from_ai(ai, paths, {"pkg/util.py": 5}, "README.md")
         self.assertEqual(ins["modelLabel"], "M1")
         self.assertTrue(all(c["evidence"] in paths for c in ins["claims"]))
-        self.assertEqual(ins["claims"][0], {"text": "A sample.", "evidence": "README.md"})
-        self.assertEqual(ins["claims"][1]["evidence"], "pkg/util.py")                  # most imported file in the folder
+        self.assertEqual(ins["claims"][0], {"text": "Package: Core code.", "evidence": "pkg/util.py"})   # purpose is not checked, so it is not a claim
         self.assertEqual(ins["folderDescriptions"], {"pkg": "Core code."})
         self.assertEqual(ins["fileDescriptions"]["pkg/core.py"]["keyNames"], ["run"])
 

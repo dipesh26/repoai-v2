@@ -114,7 +114,7 @@ def build_items(paths, sizes, edges, broken, config_text, partial=False):
     checks.append("Missing automated tests")
     has_tests = any(any(m in "/" + p for m in TEST_MARKERS) or os.path.basename(p).startswith("test_")
                     or p.endswith(("_test.py", "_test.go")) for p in paths)
-    if not has_tests:
+    if not has_tests and any(os.path.splitext(p)[1].lower() in code_ext for p in paths):
         items.append({"id": "td-no-tests", "severity": "warning", "title": "No automated tests found",
                       "description": "No test files or test folders were found in the repository."})
 
