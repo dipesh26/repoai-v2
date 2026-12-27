@@ -90,7 +90,19 @@ export const WorkspaceChat = ({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
+  const [consentedFolders, setConsentedFolders] = useState<Record<string, boolean>>({});
+  const [pendingConsent, setPendingConsent] = useState<{
+    text: string;
+    fileCtx?: string;
+    historyOverride?: ChatMessage[];
+    clearInput?: boolean;
+  } | null>(null);
+
   const isLocalRepo = repo.source === "local";
+  const hasLocalContents =
+    !isLocalRepo || repo.files.some((f) => typeof f.content === "string" && f.content.length > 0);
+  const folderConsentKey = sessionId || repo.id;
+  const isChatDisabled = isLocalRepo && !hasLocalContents;
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -121,14 +133,9 @@ export const WorkspaceChat = ({
     }
   }, [input]);
 
-  const sendMessage = async (text: string, fileCtx?: string, historyOverride?: ChatMessage[]) => {
+  const executeSendMessage = async (text: string, fileCtx?: string, historyOverride?: ChatMessage[]) => {
     const trimmed = text.trim();
     if (!trimmed || isStreamingRef.current) return;
-
-    if (repo.source === "local") {
-      toast.info("Chat is available for GitHub repositories only for now");
-      return;
-    }
 
     abortRef.current?.abort();
     const controller = new AbortController();
@@ -223,7 +230,7 @@ export const WorkspaceChat = ({
             model: event.model,
           }));
         } else if (event.type === "error") {
-          if (event.code === "not_indexed" && !hasRetriedNotIndexed) {
+          if (event.code === "not_indexed" && !hasRetriedNotIndexed && targetRepo.source !== "local") {
             collectedSteps.push("Commit not indexed yet. Re-analyzing repository...");
             const stepsSnapshot = [...collectedSteps];
             onUpdateMessage(assistantId, (m) => ({
@@ -273,6 +280,51 @@ export const WorkspaceChat = ({
       setIsStreaming(false);
       abortRef.current = null;
     }
+  };
+
+  const sendMessage = (
+    text: string,
+    fileCtx?: string,
+    historyOverride?: ChatMessage[],
+    clearInputOnSend = false
+  ) => {
+    const trimmed = text.trim();
+    if (!trimmed || isStreamingRef.current) return;
+
+    if (isChatDisabled) {
+      toast.info("Upload the folder again to chat");
+      return;
+    }
+
+    if (isLocalRepo && !consentedFolders[folderConsentKey]) {
+      setPendingConsent({
+        text: trimmed,
+        fileCtx,
+        historyOverride,
+        clearInput: clearInputOnSend,
+      });
+      return;
+    }
+
+    if (clearInputOnSend) {
+      setInput("");
+    }
+    void executeSendMessage(trimmed, fileCtx, historyOverride);
+  };
+
+  const handleAllowConsent = () => {
+    if (!pendingConsent) return;
+    const pending = pendingConsent;
+    setConsentedFolders((prev) => ({ ...prev, [folderConsentKey]: true }));
+    setPendingConsent(null);
+    if (pending.clearInput) {
+      setInput("");
+    }
+    void executeSendMessage(pending.text, pending.fileCtx, pending.historyOverride);
+  };
+
+  const handleCancelConsent = () => {
+    setPendingConsent(null);
   };
 
   useEffect(() => {
@@ -328,7 +380,7 @@ export const WorkspaceChat = ({
   };
 
   const handleRegenerate = (msgIndex: number) => {
-    if (isStreaming || isLocalRepo) return;
+    if (isStreaming || isChatDisabled) return;
     for (let i = msgIndex - 1; i >= 0; i--) {
       if (messages[i].role === "user") {
         sendMessage(messages[i].content, messages[i].context, messages.slice(0, i));
@@ -534,17 +586,57 @@ export const WorkspaceChat = ({
         </div>
       </div>
 
-      {/* Local folder notice */}
-      {isLocalRepo && (
+      {/* Local folder reload notice */}
+      {isChatDisabled && (
         <div className="shrink-0 px-4 md:px-6 pb-2">
           <div className="max-w-3xl mx-auto rounded-xl bg-amber-500/10 border border-amber-500/20 px-3.5 py-2.5 text-xs text-amber-700 dark:text-amber-300">
-            Chat is available for GitHub repositories only for now
+            Upload the folder again to chat
+          </div>
+        </div>
+      )}
+
+      {/* Local folder consent prompt */}
+      {pendingConsent && (
+        <div
+          className="fixed inset-0 z-[120] flex items-center justify-center bg-black/50 backdrop-blur-sm p-4"
+          onClick={handleCancelConsent}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="local-chat-consent-text"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[420px] rounded-2xl bg-[#fcfcfd] dark:bg-[#212124] border border-zinc-900/[0.1] dark:border-white/[0.1] shadow-2xl p-5 space-y-4"
+          >
+            <p
+              id="local-chat-consent-text"
+              className="text-sm leading-relaxed text-zinc-800 dark:text-[#ececf1]"
+            >
+              Up to 5 of your files are sent to the RepoAI server, and parts of them to Groq or
+              Google. Do not use this for private or client code.
+            </p>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={handleCancelConsent}
+                className="px-3.5 py-1.5 rounded-lg text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200/70 dark:hover:bg-white/[0.08] transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleAllowConsent}
+                className="px-4 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white transition-colors"
+              >
+                Allow
+              </button>
+            </div>
           </div>
         </div>
       )}
 
       {/* Quick Prompts */}
-      {!isLocalRepo && messages.length <= 2 && (
+      {!isChatDisabled && messages.length <= 2 && (
         <div className="shrink-0 px-4 md:px-6 pb-1.5 md:pb-2">
           <div className="max-w-3xl mx-auto relative">
             <div className="flex flex-nowrap md:flex-wrap gap-2 md:gap-1.5 overflow-x-auto md:overflow-visible snap-x snap-mandatory [scrollbar-width:none] [&::-webkit-scrollbar]:hidden pr-8 md:pr-0 py-1 md:py-0">
@@ -613,10 +705,10 @@ export const WorkspaceChat = ({
               ref={textareaRef}
               rows={1}
               value={input}
-              disabled={isLocalRepo}
+              disabled={isChatDisabled}
               onChange={(e) => handleInputChange(e.target.value)}
               onKeyDown={(e) => {
-                if (isLocalRepo) return;
+                if (isChatDisabled) return;
                 if (mentionQuery !== null && mentionMatches.length > 0) {
                   if (e.key === "ArrowDown") {
                     e.preventDefault();
@@ -642,13 +734,12 @@ export const WorkspaceChat = ({
 
                 if (e.key === "Enter" && !e.shiftKey) {
                   e.preventDefault();
-                  sendMessage(input);
-                  setInput("");
+                  sendMessage(input, undefined, undefined, true);
                 }
               }}
               placeholder={
-                isLocalRepo
-                  ? "Chat is available for GitHub repositories only for now"
+                isChatDisabled
+                  ? "Upload the folder again to chat"
                   : "Ask anything, @ to attach file"
               }
               className="w-full resize-none bg-transparent text-[15px] md:text-sm text-zinc-900 dark:text-[#ececf1] placeholder:text-zinc-400 focus:outline-none leading-relaxed max-h-[96px] md:max-h-40 disabled:opacity-50 disabled:cursor-not-allowed"
@@ -657,7 +748,7 @@ export const WorkspaceChat = ({
             <div className="mt-2 pt-2 border-t border-zinc-900/[0.06] dark:border-white/[0.06] flex items-center justify-between">
               <button
                 type="button"
-                disabled={isLocalRepo}
+                disabled={isChatDisabled}
                 onClick={() => handleInputChange(`${input}@`)}
                 title="Attach file"
                 aria-label="Attach file"
@@ -680,13 +771,12 @@ export const WorkspaceChat = ({
                 <button
                   type="button"
                   onClick={() => {
-                    sendMessage(input);
-                    setInput("");
+                    sendMessage(input, undefined, undefined, true);
                   }}
-                  disabled={isLocalRepo || !input.trim()}
+                  disabled={isChatDisabled || !input.trim()}
                   title="Send message"
                   aria-label="Send message"
-                  className={`w-11 h-11 md:w-8 md:h-8 rounded-full flex items-center justify-center transition-colors ${!isLocalRepo && input.trim()
+                  className={`w-11 h-11 md:w-8 md:h-8 rounded-full flex items-center justify-center transition-colors ${!isChatDisabled && input.trim()
                     ? "bg-zinc-900 dark:bg-[#ececf1] text-white dark:text-zinc-900 hover:opacity-90"
                     : "bg-[#ededf0] dark:bg-[#2a2a2e] text-zinc-400 cursor-not-allowed"
                     }`}

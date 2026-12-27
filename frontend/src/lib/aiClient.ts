@@ -398,19 +398,193 @@ function parseChatNdjsonLine(line: string): StreamEvent | null {
   return null;
 }
 
-export async function* streamChatResponse(
-  prompt: string,
-  repo: AnalyzedRepo,
-  options: StreamChatOptions = {}
-): AsyncGenerator<StreamEvent> {
-  const { sessionId = "", fileContext, history = [], signal } = options;
+const LOCAL_FILE_MAX_CHARS = 100_000;
+const LOCAL_CHAT_MAX_FILES = 5;
 
-  if (repo.source === "local") {
-    throw new ChatStreamError("Chat is available for GitHub repositories only for now.", {
-      code: "local_unsupported",
-    });
+const CHAT_STOP_WORDS = new Set([
+  "the", "and", "for", "with", "how", "what", "why", "where", "when", "does",
+  "this", "that", "are", "was", "from", "into", "about", "which", "can", "you",
+  "please", "explain", "file", "files", "code", "repo", "repository", "project",
+  "work", "works", "used", "use", "show", "tell", "me", "its", "not",
+]);
+
+const ENTRY_BASENAMES = new Set([
+  "main.py", "app.py", "index.py", "cli.py", "server.py", "__init__.py",
+  "index.ts", "index.tsx", "index.js", "index.jsx", "main.ts", "main.tsx",
+  "main.js", "main.jsx", "app.ts", "app.tsx", "app.js", "app.jsx",
+  "server.ts", "server.js", "main.go", "lib.rs", "main.rs",
+  "package.json", "pyproject.toml", "go.mod", "cargo.toml",
+]);
+
+const LOW_PRIORITY_DIRS = new Set([
+  "dist", "build", "out", "coverage", "vendor", "third_party", "__pycache__",
+  ".next", ".nuxt", ".venv", "venv", "tests", "test", "__tests__",
+]);
+
+const SECRET_CONTENT_PATTERNS = [
+  /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----/,
+  /\bsk-[A-Za-z0-9_-]{16,}\b/,
+  /\bsk-ant-[A-Za-z0-9_-]{16,}\b/,
+  /\bgsk_[A-Za-z0-9_-]{16,}\b/,
+  /\bAIza[0-9A-Za-z_-]{20,}\b/,
+  /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/,
+  /\bgithub_pat_[A-Za-z0-9_]{20,}\b/,
+  /\bAKIA[0-9A-Z]{16}\b/,
+  /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/,
+];
+
+function isAllowedEnvFile(baseLower: string): boolean {
+  return (
+    baseLower === ".env.example" ||
+    baseLower === ".env.sample" ||
+    baseLower === ".env.template"
+  );
+}
+
+export function isSensitiveLocalFile(path: string, content: string): boolean {
+  const baseLower = (path.split("/").pop() || path).toLowerCase();
+  if (baseLower.startsWith(".env") && !isAllowedEnvFile(baseLower)) {
+    return true;
+  }
+  if (baseLower.endsWith(".pem") || baseLower.endsWith(".key")) {
+    return true;
+  }
+  if (content.includes("\u0000")) {
+    return true;
+  }
+  return SECRET_CONTENT_PATTERNS.some((re) => re.test(content));
+}
+
+function extractQuestionTerms(texts: string[]): string[] {
+  const terms: string[] = [];
+  const seen = new Set<string>();
+  for (const text of texts) {
+    const matches = text.match(/[A-Za-z_][\w.-]{2,}/g) || [];
+    for (const w of matches) {
+      const cleaned = w.toLowerCase().replace(/^[.-]+|[.-]+$/g, "");
+      const parts = [cleaned, ...w.split(/[_.-]/).map((p) => p.toLowerCase())];
+      for (const p of parts) {
+        if (p.length > 2 && !CHAT_STOP_WORDS.has(p) && !seen.has(p)) {
+          seen.add(p);
+          terms.push(p);
+        }
+      }
+    }
+  }
+  return terms;
+}
+
+export function selectLocalFilesForChat(
+  repo: AnalyzedRepo,
+  prompt: string,
+  fileContext?: string,
+  history: ChatHistoryTurn[] = []
+): Array<{ path: string; content: string }> {
+  const eligible = repo.files.filter(
+    (f): f is typeof f & { content: string } =>
+      f.type === "blob" &&
+      typeof f.content === "string" &&
+      f.content.length > 0 &&
+      f.content.length <= LOCAL_FILE_MAX_CHARS &&
+      !isSensitiveLocalFile(f.path, f.content)
+  );
+
+  if (eligible.length === 0) return [];
+
+  const recentUserTexts = history
+    .filter((h) => h.role === "user")
+    .slice(-2)
+    .map((h) => h.content);
+  const terms = extractQuestionTerms([prompt, ...recentUserTexts]);
+
+  const scored = eligible.map((f) => {
+    const lowerPath = f.path.toLowerCase();
+    const parts = lowerPath.split("/");
+    const base = parts[parts.length - 1] || lowerPath;
+    const dotIdx = base.lastIndexOf(".");
+    const stem = dotIdx > 0 ? base.slice(0, dotIdx) : base;
+    const dirs = parts.slice(0, -1);
+
+    let score = 0;
+    let contentLower: string | null = null;
+
+    for (const t of terms) {
+      if (t === lowerPath || t === base) {
+        score += 100;
+      } else if (t === stem) {
+        score += 20;
+      } else if (dirs.includes(t)) {
+        score += 6;
+      } else if (t.length > 3 && base.includes(t)) {
+        score += 4;
+      }
+
+      if (contentLower === null) {
+        contentLower = f.content.toLowerCase();
+      }
+      if (contentLower.includes(t)) {
+        score += 8;
+      }
+    }
+
+    if (score > 0) {
+      const depth = parts.length - 1;
+      const hasLowPriority = dirs.some((d) => LOW_PRIORITY_DIRS.has(d));
+      score -= depth + (hasLowPriority ? 8 : 0);
+    }
+
+    return { file: f, score };
+  });
+
+  const ranked = scored
+    .filter((item) => item.score > 0)
+    .sort((a, b) => b.score - a.score || a.file.path.localeCompare(b.file.path))
+    .map((item) => item.file);
+
+  const readmeFiles = eligible.filter((f) => {
+    const base = (f.path.split("/").pop() || f.path).toLowerCase();
+    return base.startsWith("readme");
+  });
+  const startHereSet = new Set(repo.startHere.map((s) => s.path));
+  const startHereFiles = eligible.filter((f) => startHereSet.has(f.path));
+  const entryFiles = eligible
+    .filter((f) => ENTRY_BASENAMES.has((f.path.split("/").pop() || f.path).toLowerCase()))
+    .sort((a, b) => a.path.split("/").length - b.path.split("/").length || a.path.localeCompare(b.path));
+
+  const fallback = [...readmeFiles, ...startHereFiles, ...entryFiles];
+  const attached = fileContext ? eligible.find((f) => f.path === fileContext) : undefined;
+
+  const chosen: Array<{ path: string; content: string }> = [];
+  const seenPaths = new Set<string>();
+
+  const addFile = (f: { path: string; content: string } | undefined) => {
+    if (!f || seenPaths.has(f.path) || chosen.length >= LOCAL_CHAT_MAX_FILES) return;
+    seenPaths.add(f.path);
+    chosen.push({ path: f.path, content: f.content });
+  };
+
+  addFile(attached);
+  for (const f of ranked) {
+    addFile(f);
+  }
+  const fallbackToAdd = ranked.length < 2 ? fallback : fallback.slice(0, 1);
+  for (const f of fallbackToAdd) {
+    addFile(f);
+  }
+  if (chosen.length === 0) {
+    for (const f of eligible) {
+      addFile(f);
+    }
   }
 
+  return chosen;
+}
+
+async function* streamBackendChat(
+  endpointPath: "/api/chat" | "/api/chat/local",
+  body: Record<string, unknown>,
+  signal?: AbortSignal
+): AsyncGenerator<StreamEvent> {
   const apiBase = getApiBaseUrl();
   if (!apiBase) {
     throw new ChatStreamError("Backend is not configured (VITE_API_BASE_URL is missing).");
@@ -432,26 +606,9 @@ export async function* streamChatResponse(
     headers.Authorization = `Bearer ${supabaseToken}`;
   }
 
-  const trimmedHistory = history
-    .filter((h) => (h.role === "user" || h.role === "assistant") && h.content.trim().length > 0)
-    .slice(-8)
-    .map((h) => ({
-      role: h.role,
-      content: h.content.slice(0, 4000),
-    }));
-
-  const body = {
-    sessionId,
-    repoId: repo.fullName,
-    commitSha: repo.commitSha || "",
-    message: prompt.slice(0, 4000),
-    ...(fileContext ? { fileContext } : {}),
-    history: trimmedHistory,
-  };
-
   let res: Response;
   try {
-    res = await fetch(`${apiBase}/api/chat`, {
+    res = await fetch(`${apiBase}${endpointPath}`, {
       method: "POST",
       signal,
       headers,
@@ -539,6 +696,67 @@ export async function* streamChatResponse(
   }
 }
 
+export async function* streamChatResponse(
+  prompt: string,
+  repo: AnalyzedRepo,
+  options: StreamChatOptions = {}
+): AsyncGenerator<StreamEvent> {
+  const { sessionId = "", fileContext, history = [], signal } = options;
+
+  const trimmedHistory = history
+    .filter((h) => (h.role === "user" || h.role === "assistant") && h.content.trim().length > 0)
+    .slice(-8)
+    .map((h) => ({
+      role: h.role,
+      content: h.content.slice(0, 4000),
+    }));
+
+  if (repo.source === "local") {
+    const hasContents = repo.files.some(
+      (f) => typeof f.content === "string" && f.content.length > 0
+    );
+    if (!hasContents) {
+      throw new ChatStreamError("Upload the folder again to chat", {
+        code: "local_reupload_required",
+      });
+    }
+
+    const selectedFiles = selectLocalFilesForChat(repo, prompt, fileContext, trimmedHistory);
+    if (selectedFiles.length === 0) {
+      throw new ChatStreamError(
+        "No eligible non-sensitive text files (up to 100,000 characters) were found in this folder.",
+        { code: "no_eligible_files" }
+      );
+    }
+
+    yield* streamBackendChat(
+      "/api/chat/local",
+      {
+        sessionId,
+        message: prompt.slice(0, 4000),
+        files: selectedFiles,
+        ...(fileContext ? { fileContext } : {}),
+        history: trimmedHistory,
+      },
+      signal
+    );
+    return;
+  }
+
+  yield* streamBackendChat(
+    "/api/chat",
+    {
+      sessionId,
+      repoId: repo.fullName,
+      commitSha: repo.commitSha || "",
+      message: prompt.slice(0, 4000),
+      ...(fileContext ? { fileContext } : {}),
+      history: trimmedHistory,
+    },
+    signal
+  );
+}
+
 export type { ChatCitation };
 
 export interface VerifiedClaim {
@@ -546,8 +764,15 @@ export interface VerifiedClaim {
   evidence: string;
 }
 
+export interface RepoSummarySection {
+  title: string;
+  bullets: boolean;
+  items: string[];
+}
+
 export interface RepoSummaryInsights {
   claims: VerifiedClaim[];
+  summary?: RepoSummarySection[];
   folderDescriptions: Record<string, string>;
   modelLabel: string;
 }

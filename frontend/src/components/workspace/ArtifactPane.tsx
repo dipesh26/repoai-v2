@@ -63,6 +63,23 @@ const TABS: { id: ArtifactTabId; label: string; icon: React.ElementType }[] = [
   { id: "files", label: "Files", icon: FolderTree },
 ];
 
+function renderInlineCode(text: string): React.ReactNode {
+  const parts = text.split(/(`[^`]+`)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith("`") && part.endsWith("`") && part.length >= 2) {
+      return (
+        <code
+          key={idx}
+          className="px-1.5 py-0.5 rounded bg-zinc-900/[0.06] dark:bg-white/[0.08] font-mono text-[13px] md:text-[12px] text-zinc-900 dark:text-[#ececf1]"
+        >
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    return part;
+  });
+}
+
 // Flat colors only, no purple gradients
 const LANG_FLAT_COLORS = [
   "bg-blue-600",
@@ -991,18 +1008,15 @@ export const ArtifactPane = ({
               </div>
             </div>
 
-            {/* 2. WHAT IT IS (Overview with verified evidence) */}
+            {/* 2. SUMMARY / WHAT IT IS */}
             <div className="p-4 rounded-2xl bg-[#f5f5f7] dark:bg-[#17171a] border border-zinc-900/[0.08] dark:border-white/[0.08] space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-                  What it is
-                </span>
-                {insights?.modelLabel && insights.modelLabel !== "Basic mode" && (
-                  <span className="text-[11px] font-mono text-zinc-400 dark:text-zinc-500">
-                    {insights.modelLabel}
+              {!(insights?.summary && insights.summary.length > 0) && (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+                    What it is
                   </span>
-                )}
-              </div>
+                </div>
+              )}
 
               {loadingInsights ? (
                 <div className="flex items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400 py-1">
@@ -1027,11 +1041,34 @@ export const ArtifactPane = ({
                     </button>
                   )}
                 </div>
+              ) : insights?.summary && insights.summary.length > 0 ? (
+                <div className="space-y-4">
+                  {insights.summary.map((section, sIdx) => (
+                    <div key={`${section.title}-${sIdx}`} className="space-y-1.5">
+                      <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+                        {section.title}
+                      </h3>
+                      {section.bullets ? (
+                        <ul className="list-disc pl-5 space-y-1.5 text-[15px] leading-[1.5] md:text-sm md:leading-relaxed text-zinc-800 dark:text-[#ececf1] break-words [overflow-wrap:anywhere]">
+                          {section.items.map((item, iIdx) => (
+                            <li key={iIdx}>{renderInlineCode(item)}</li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <div className="space-y-2 text-[15px] leading-[1.5] md:text-sm md:leading-relaxed text-zinc-800 dark:text-[#ececf1] break-words [overflow-wrap:anywhere]">
+                          {section.items.map((item, iIdx) => (
+                            <p key={iIdx}>{renderInlineCode(item)}</p>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
               ) : insights && insights.claims.length > 0 ? (
                 <div className="space-y-2 text-[15px] leading-[1.5] md:text-sm md:leading-relaxed text-zinc-800 dark:text-[#ececf1] break-words [overflow-wrap:anywhere]">
                   {insights.claims.map((claim, idx) => (
                     <p key={idx} title={`Source: ${claim.evidence}`}>
-                      {claim.text}
+                      {renderInlineCode(claim.text)}
                     </p>
                   ))}
                 </div>
