@@ -61,7 +61,9 @@ def pick_files(sizes, question_terms, attached, start_here):
 
     ranked = sorted((p for p in usable if score(p) > 0), key=lambda p: (-score(p), p))
     readme = [p for p in usable if "/" not in p and p.lower().startswith("readme")]
-    entries = sorted((p for p in usable if posixpath.basename(p).lower() in ENTRY_NAMES), key=lambda p: (p.count("/"), p))
+    entries = sorted((p for p in usable if posixpath.basename(p).lower() in ENTRY_NAMES
+                      and not any(d in LOW_PRIORITY_DIRS or d == "vendor" for d in p.split("/")[:-1])),
+                     key=lambda p: (p.count("/"), p))          # never guess from tests, fixtures or examples
     fallback = readme + [p for p in start_here if p in sizes] + entries
     first = [attached] if attached else []
     chosen = first + ranked[:CHAT_FILES - 1] + (fallback if len(ranked) < 2 else fallback[:1])
@@ -140,6 +142,8 @@ def check_line(line, shown, known_names):
             return None, []
     if not names:                       # nothing that can be checked
         return None, []
+    if sentence[-1] not in ".!?:":
+        sentence += "."
     return sentence, cites
 
 

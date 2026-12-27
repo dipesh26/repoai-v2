@@ -342,6 +342,9 @@ export const SettingsModal = ({ isOpen, onClose }: SettingsModalProps) => {
               {/* Own-Key Configuration */}
               {mode === "own-key" && (
                 <div className="p-3 rounded-xl bg-[#f5f5f7] dark:bg-[#17171a] border border-zinc-900/[0.08] dark:border-white/[0.08] space-y-2.5">
+                  <p className="text-[11px] text-zinc-500 dark:text-zinc-400 leading-relaxed">
+                    Your own key is not used for chat yet. Chat continues to use RepoAI server AI.
+                  </p>
                   {/* Provider Select */}
                   <div className="space-y-1">
                     <label className="text-[11px] font-medium text-zinc-600 dark:text-zinc-400">

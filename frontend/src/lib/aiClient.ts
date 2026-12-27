@@ -1,5 +1,7 @@
 import { AnalyzedRepo } from "./repoAnalyzer";
 import { USE_BACKEND_AI_PROXY } from "@/config";
+import { getValidSupabaseToken } from "@/hooks/useAuth";
+import type { ChatCitation } from "@/hooks/useWorkspaceStore";
 
 export type ExternalAIProvider = "openai" | "gemini" | "groq";
 export type AIProvider = "repoai" | ExternalAIProvider;
@@ -316,323 +318,228 @@ export async function testProviderKey(
   return fetchBestProviderModel(provider, apiKey);
 }
 
-export interface StreamEvent {
-  type: "thinking" | "token";
+export type StreamEvent =
+  | { type: "thinking"; content: string }
+  | { type: "token"; content: string }
+  | { type: "citation"; path: string; startLine: number; endLine: number }
+  | { type: "check"; unverifiedNames?: string[]; removedSentences?: number }
+  | { type: "done"; model?: string; tokens?: number }
+  | { type: "error"; code?: string; message?: string };
+
+export class ChatStreamError extends Error {
+  code?: string;
+  retryAfterS?: number;
+  httpStatus?: number;
+
+  constructor(message: string, opts?: { code?: string; retryAfterS?: number; httpStatus?: number }) {
+    super(message);
+    this.name = "ChatStreamError";
+    this.code = opts?.code;
+    this.retryAfterS = opts?.retryAfterS;
+    this.httpStatus = opts?.httpStatus;
+  }
+}
+
+export interface ChatHistoryTurn {
+  role: "user" | "assistant";
   content: string;
 }
 
-function buildSystemContext(repo: AnalyzedRepo, fileContext?: string): string {
-  const deps = repo.packageJson?.dependencies
-    ? Object.keys(repo.packageJson.dependencies as Record<string, string>).slice(0, 15).join(", ")
-    : "None detected";
-  const topFiles = repo.files.slice(0, 25).map((f) => f.path).join("\n");
-
-  return `You are RepoAI, an expert senior software architect analyzing the repository "${repo.fullName}".
-Description: ${repo.description}
-Primary Language: ${repo.language}
-Total Files: ${repo.totalFiles}
-Key Dependencies: ${deps}
-${fileContext ? `Focused File: ${fileContext}` : ""}
-Sample File Tree:
-${topFiles}
-
-Respond concisely in clean GitHub-flavored Markdown with code blocks where helpful.`;
+export interface StreamChatOptions {
+  sessionId?: string;
+  fileContext?: string;
+  history?: ChatHistoryTurn[];
+  signal?: AbortSignal;
 }
 
-function generateSmartLocalResponse(
-  prompt: string,
-  repo: AnalyzedRepo,
-  fileContext?: string
-): string {
-  const q = prompt.toLowerCase();
-  const deps = repo.packageJson?.dependencies
-    ? Object.keys(repo.packageJson.dependencies as Record<string, string>)
-    : [];
-  const topLangs = Object.entries(repo.languages)
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, 4)
-    .map(([l, c]) => `${l} (${c} files)`)
-    .join(", ");
-
-  if (fileContext) {
-    const fileName = fileContext.split("/").pop() || fileContext;
-    const fileObj = repo.files.find((f) => f.path === fileContext);
-    const layer = fileContext.includes("components")
-      ? "UI component"
-      : fileContext.includes("hooks")
-      ? "state and hooks"
-      : fileContext.includes("lib") || fileContext.includes("utils")
-      ? "shared utility"
-      : "project configuration";
-
-    return `### ${fileName}
-
-This file lives at \`${fileContext}\` (${fileObj?.language || repo.language}${
-      fileObj?.size ? `, ${(fileObj.size / 1024).toFixed(1)} KB` : ""
-    }) and belongs to the ${layer} layer of ${repo.fullName}.
-
-### Key Observations
-1. Role in codebase: Handles ${layer} responsibilities and integrates with the surrounding modules in this directory.
-2. Maintainability: Keep side effects isolated, validate external inputs early, and export clean types so callers stay decoupled.
-
-\`\`\`ts
-// Recommended guard pattern when consuming values in ${fileName}
-export function assertDefined<T>(value: T | null | undefined, label: string): T {
-  if (value == null) throw new Error(\`Missing required \${label}\`);
-  return value;
-}
-\`\`\``;
+function parseChatNdjsonLine(line: string): StreamEvent | null {
+  const trimmed = line.trim();
+  if (!trimmed) return null;
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(trimmed) as Record<string, unknown>;
+  } catch {
+    return null;
   }
-
-  if (q.includes("issue") || q.includes("bug") || q.includes("debt") || q.includes("security")) {
-    const items = repo.techDebtItems
-      .map((i, idx) => `${idx + 1}. [${i.severity.toUpperCase()}] ${i.title}: ${i.description}`)
-      .join("\n");
-    return `### Code Quality Scan for ${repo.fullName}
-
-I scanned ${repo.totalFiles} indexed files and found ${repo.techDebtItems.length} items to review:
-
-${items || "No technical debt signals were detected."}
-
-You can filter and check off each item in the Tech Debt tab on the right.`;
+  const type = typeof parsed.type === "string" ? parsed.type : "";
+  if (type === "thinking") {
+    return { type: "thinking", content: typeof parsed.content === "string" ? parsed.content : "" };
   }
-
-  if (q.includes("depend") || q.includes("stack") || q.includes("package")) {
-    return `### Dependencies and Tech Stack
-
-${repo.fullName} is built with ${topLangs || repo.language}.
-
-${
-  deps.length > 0
-    ? `Top declared packages (${deps.length} total): ${deps
-        .slice(0, 10)
-        .map((d) => `\`${d}\``)
-        .join(", ")}.`
-    : "No package.json dependencies were found at the repository root."
-}
-
-Open the Code Map or Summary tab in the right pane to see where these packages are imported.`;
+  if (type === "token") {
+    return { type: "token", content: typeof parsed.content === "string" ? parsed.content : "" };
   }
-
-  if (q.includes("architect") || q.includes("explain") || q.includes("structure") || q.includes("overview")) {
-    const sampleDirs = Array.from(
-      new Set(repo.files.map((f) => f.path.split("/")[0]).filter(Boolean))
-    ).slice(0, 8);
-    return `### Architecture Overview
-
-${repo.description ? `${repo.description}\n\n` : ""}${repo.fullName} uses ${
-      topLangs || repo.language
-    } across ${repo.totalFiles} files. Its top-level structure is organized around ${sampleDirs
-      .map((d) => `\`${d}/\``)
-      .join(", ")}.
-
-You can open the Code Map tab to inspect module relationships, or type \`@\` here to ask about any specific file.`;
+  if (type === "citation" && typeof parsed.path === "string") {
+    const startLine = typeof parsed.startLine === "number" ? parsed.startLine : 1;
+    const endLine = typeof parsed.endLine === "number" ? parsed.endLine : startLine;
+    return { type: "citation", path: parsed.path, startLine, endLine };
   }
-
-  return `I indexed ${repo.fullName} (${repo.totalFiles} files, main language ${repo.mainLanguage || repo.language}).
-
-For your question "${prompt.slice(0, 80)}": the project uses ${topLangs || repo.language}${
-    deps.length > 0 ? ` with ${deps.slice(0, 4).map((d) => `\`${d}\``).join(", ")}` : ""
-  }, and its key entry points include ${repo.startHere
-    .slice(0, 4)
-    .map((s) => `\`${s.path}\``)
-    .join(", ")}.
-
-Type \`@\` to attach a specific file for a deeper explanation, or connect an external AI provider in Settings.`;
+  if (type === "check") {
+    const unverifiedNames = Array.isArray(parsed.unverifiedNames)
+      ? parsed.unverifiedNames.filter((n): n is string => typeof n === "string")
+      : undefined;
+    const removedSentences =
+      typeof parsed.removedSentences === "number" ? parsed.removedSentences : undefined;
+    return { type: "check", unverifiedNames, removedSentences };
+  }
+  if (type === "done") {
+    return {
+      type: "done",
+      model: typeof parsed.model === "string" ? parsed.model : undefined,
+      tokens: typeof parsed.tokens === "number" ? parsed.tokens : undefined,
+    };
+  }
+  if (type === "error") {
+    return {
+      type: "error",
+      code: typeof parsed.code === "string" ? parsed.code : undefined,
+      message: typeof parsed.message === "string" ? parsed.message : undefined,
+    };
+  }
+  return null;
 }
 
 export async function* streamChatResponse(
   prompt: string,
   repo: AnalyzedRepo,
-  fileContext?: string,
-  signal?: AbortSignal
+  options: StreamChatOptions = {}
 ): AsyncGenerator<StreamEvent> {
-  const settings = getAISettings();
+  const { sessionId = "", fileContext, history = [], signal } = options;
 
-  const thinkingSteps = [
-    `Indexing ${repo.fullName} (${repo.totalFiles} files)...`,
-    fileContext
-      ? `Reading context for ${fileContext}...`
-      : `Inspecting ${repo.language} modules & dependency graph...`,
-    settings.provider !== "repoai"
-      ? `Connecting to ${
-          settings.provider === "openai"
-            ? "OpenAI"
-            : settings.provider === "groq"
-            ? "Groq"
-            : "Google Gemini"
-        }...`
-      : "Generating response...",
-  ];
-
-  for (const step of thinkingSteps) {
-    if (signal?.aborted) return;
-    yield { type: "thinking", content: step };
+  if (repo.source === "local") {
+    throw new ChatStreamError("Chat is available for GitHub repositories only for now.", {
+      code: "local_unsupported",
+    });
   }
 
-  if (settings.provider !== "repoai" && !settings.apiKey.trim()) {
-    throw new Error("Invalid API key. Please pass a valid API key.");
+  const apiBase = getApiBaseUrl();
+  if (!apiBase) {
+    throw new ChatStreamError("Backend is not configured (VITE_API_BASE_URL is missing).");
   }
 
-  if (USE_BACKEND_AI_PROXY && settings.provider !== "repoai") {
-    const apiBase = getApiBaseUrl();
-    if (!apiBase) {
-      throw new Error("Cannot reach the provider. Check your connection.");
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+  };
+
+  if (import.meta.env.DEV) {
+    const devAccessKey = (import.meta.env.VITE_DEV_ACCESS_KEY as string | undefined)?.trim();
+    if (devAccessKey) {
+      headers["x-access-key"] = devAccessKey;
     }
-    let res: Response;
+  }
+
+  const supabaseToken = await getValidSupabaseToken().catch(() => null);
+  if (supabaseToken) {
+    headers.Authorization = `Bearer ${supabaseToken}`;
+  }
+
+  const trimmedHistory = history
+    .filter((h) => (h.role === "user" || h.role === "assistant") && h.content.trim().length > 0)
+    .slice(-8)
+    .map((h) => ({
+      role: h.role,
+      content: h.content.slice(0, 4000),
+    }));
+
+  const body = {
+    sessionId,
+    repoId: repo.fullName,
+    commitSha: repo.commitSha || "",
+    message: prompt.slice(0, 4000),
+    ...(fileContext ? { fileContext } : {}),
+    history: trimmedHistory,
+  };
+
+  let res: Response;
+  try {
+    res = await fetch(`${apiBase}/api/chat`, {
+      method: "POST",
+      signal,
+      headers,
+      body: JSON.stringify(body),
+    });
+  } catch (err) {
+    if (signal?.aborted || (err instanceof DOMException && err.name === "AbortError")) return;
+    throw new ChatStreamError("Cannot reach the server. Check your connection and try again.");
+  }
+
+  if (!res.ok) {
+    let errBody: Record<string, unknown> | null = null;
     try {
-      res = await fetch(`${apiBase}/api/chat`, {
-        method: "POST",
-        signal,
-        headers: {
-          "Content-Type": "application/json",
-          ...getBackendOwnKeyHeaders(settings),
-        },
-        body: JSON.stringify({
-          repoId: repo.id,
-          prompt,
-          fileContext,
-        }),
+      errBody = (await res.json()) as Record<string, unknown>;
+    } catch {
+      errBody = null;
+    }
+
+    const code = typeof errBody?.error === "string" ? errBody.error : undefined;
+    const rawMsg = typeof errBody?.message === "string" ? errBody.message : undefined;
+    const retryAfterS =
+      typeof errBody?.retryAfterS === "number" && errBody.retryAfterS > 0
+        ? Math.ceil(errBody.retryAfterS)
+        : undefined;
+
+    if (res.status === 429) {
+      const waitText = retryAfterS ? ` Try again in ${retryAfterS}s.` : " Try again shortly.";
+      const baseMsg =
+        rawMsg || (code === "busy" ? "The server is busy right now." : "Rate limit reached.");
+      throw new ChatStreamError(`${baseMsg}${waitText}`, {
+        code: code || "limit",
+        retryAfterS,
+        httpStatus: 429,
       });
-    } catch (err) {
-      if (signal?.aborted || (err instanceof DOMException && err.name === "AbortError")) return;
-      throw new Error("Cannot reach the provider. Check your connection.");
     }
-    if (!res.ok) {
-      const errBody = await res.json().catch(() => null);
-      const rawMsg = errBody?.error?.message || errBody?.message || res.statusText || "Request failed";
-      throw new Error(formatProviderError(res.status, rawMsg, settings.apiKey));
+
+    if (res.status === 401 || code === "bad_key") {
+      throw new ChatStreamError(rawMsg || "Access denied. Check your backend access key.", {
+        code: "bad_key",
+        httpStatus: 401,
+      });
     }
-    const data = await res.json().catch(() => null);
-    const text = typeof data?.content === "string" ? data.content : "";
-    if (!text) throw new Error("Provider returned an empty response.");
-    for (const word of text.split(/(\s+)/)) {
-      if (signal?.aborted) return;
-      yield { type: "token", content: word };
-      await new Promise((r) => setTimeout(r, 12));
-    }
-    return;
+
+    throw new ChatStreamError(rawMsg || `Chat request failed (HTTP ${res.status}).`, {
+      code,
+      httpStatus: res.status,
+    });
   }
 
-  // Optional OpenAI / Groq OpenAI-compatible streaming
-  if ((settings.provider === "openai" || settings.provider === "groq") && settings.apiKey) {
-    const endpoint =
-      settings.provider === "groq"
-        ? "https://api.groq.com/openai/v1/chat/completions"
-        : "https://api.openai.com/v1/chat/completions";
-    const model = settings.model.trim() || PROVIDER_DEFAULT_MODELS[settings.provider];
-    let res: Response;
-    try {
-      res = await fetch(endpoint, {
-        method: "POST",
-        signal,
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${settings.apiKey}`,
-        },
-        body: JSON.stringify({
-          model,
-          stream: true,
-          messages: [
-            { role: "system", content: buildSystemContext(repo, fileContext) },
-            { role: "user", content: prompt },
-          ],
-        }),
-      });
-    } catch (err) {
-      if (signal?.aborted || (err instanceof DOMException && err.name === "AbortError")) return;
-      throw new Error("Cannot reach the provider. Check your connection.");
-    }
+  if (!res.body) {
+    throw new ChatStreamError("Server returned an empty response stream.");
+  }
 
-    if (!res.ok) {
-      const errBody = await res.json().catch(() => null);
-      const reason = errBody?.error?.message || errBody?.message || res.statusText || "Request failed";
-      throw new Error(formatProviderError(res.status, reason, settings.apiKey));
-    }
-    if (!res.body) {
-      throw new Error("Provider returned an empty response stream.");
-    }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
 
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
+  try {
     while (true) {
-      const { done, value } = await reader.read();
+      const { value, done } = await reader.read();
       if (done) break;
-      const chunk = decoder.decode(value, { stream: true });
-      for (const line of chunk.split("\n")) {
-        if (line.startsWith("data: ") && !line.includes("[DONE]")) {
-          try {
-            const json = JSON.parse(line.slice(6));
-            const token = json.choices?.[0]?.delta?.content;
-            if (token) yield { type: "token", content: token };
-          } catch {
-            // ignore malformed SSE chunk
-          }
-        }
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() ?? "";
+      for (const line of lines) {
+        const ev = parseChatNdjsonLine(line);
+        if (ev) yield ev;
       }
     }
-    return;
-  }
-
-  // Optional BYOK Gemini non-streaming fallback streamed smoothly
-  if (settings.provider === "gemini" && settings.apiKey) {
-    const model = settings.model.trim() || PROVIDER_DEFAULT_MODELS.gemini;
-    let res: Response;
-    try {
-      res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-          model
-        )}:generateContent`,
-        {
-          method: "POST",
-          signal,
-          headers: {
-            "Content-Type": "application/json",
-            "x-goog-api-key": settings.apiKey,
-          },
-          body: JSON.stringify({
-            contents: [
-              {
-                parts: [{ text: `${buildSystemContext(repo, fileContext)}\n\nUser: ${prompt}` }],
-              },
-            ],
-          }),
-        }
-      );
-    } catch (err) {
-      if (signal?.aborted || (err instanceof DOMException && err.name === "AbortError")) return;
-      throw new Error("Cannot reach the provider. Check your connection.");
+    buffer += decoder.decode();
+    if (buffer.trim()) {
+      for (const line of buffer.split("\n")) {
+        const ev = parseChatNdjsonLine(line);
+        if (ev) yield ev;
+      }
     }
-
-    if (!res.ok) {
-      const errBody = await res.json().catch(() => null);
-      const reason = errBody?.error?.message || errBody?.message || res.statusText || "Request failed";
-      throw new Error(formatProviderError(res.status, reason, settings.apiKey));
+  } catch (err) {
+    if (signal?.aborted || (err instanceof DOMException && err.name === "AbortError")) {
+      await reader.cancel().catch(() => undefined);
+      return;
     }
-
-    const data = await res.json();
-    const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
-    if (!text) {
-      throw new Error("Provider returned an empty response.");
-    }
-    const words = text.split(/(\s+)/);
-    for (const word of words) {
-      if (signal?.aborted) return;
-      yield { type: "token", content: word };
-      await new Promise((r) => setTimeout(r, 12));
-    }
-    return;
-  }
-
-  // Basic mode local fallback (only when provider === "repoai" and no backend is connected)
-  const fullText = generateSmartLocalResponse(prompt, repo, fileContext);
-  const words = fullText.split(/(\s+)/);
-  for (const word of words) {
-    if (signal?.aborted) return;
-    yield { type: "token", content: word };
-    await new Promise((r) => setTimeout(r, 16));
+    throw new ChatStreamError(
+      err instanceof Error ? err.message : "The chat stream disconnected before finishing."
+    );
   }
 }
+
+export type { ChatCitation };
 
 export interface VerifiedClaim {
   text: string;
@@ -658,75 +565,87 @@ function buildDeterministicSummary(repo: AnalyzedRepo): RepoSummaryInsights {
   const entryPath =
     repo.startHere.find((s) => !s.path.toLowerCase().includes("readme"))?.path || repo.files[0]?.path;
 
-  // 1. README / Project Description
-  if (!repo.hasReadme) {
-    const fallbackEvidence = manifestPath || entryPath || "";
-    if (fallbackEvidence) {
-      claims.push({
-        text: "No README found.",
-        evidence: fallbackEvidence,
-      });
-    }
-  } else if (readmePath) {
-    const rawParagraphs = (repo.artifacts.readme || "")
-      .split(/\n\s*\n/)
-      .map((block) =>
-        block
-          .split("\n")
-          .map((l) => l.trim())
-          .filter(
-            (l) =>
-              l.length > 0 &&
-              !l.startsWith("#") &&
-              !l.startsWith("!") &&
-              !l.startsWith("[!") &&
-              !l.startsWith("<") &&
-              !l.startsWith("```") &&
-              !l.startsWith("|")
-          )
-          .join(" ")
-          .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-          .replace(/[`*_>]/g, "")
-          .replace(/\u2014/g, ", ")
-          .replace(/\s+/g, " ")
-          .trim()
-      )
-      .filter((p) => p.length > 35 && !p.startsWith("-") && !p.startsWith("*"));
+  // 1. README / Project Description (GitHub only; local folders show file-computed facts only)
+  if (repo.source !== "local") {
+    if (!repo.hasReadme) {
+      const fallbackEvidence = manifestPath || entryPath || "";
+      if (fallbackEvidence) {
+        claims.push({
+          text: "No README found.",
+          evidence: fallbackEvidence,
+        });
+      }
+    } else if (readmePath) {
+      const rawParagraphs = (repo.artifacts.readme || "")
+        .split(/\n\s*\n/)
+        .map((block) =>
+          block
+            .split("\n")
+            .map((l) => l.trim())
+            .filter(
+              (l) =>
+                l.length > 0 &&
+                !l.startsWith("#") &&
+                !l.startsWith("!") &&
+                !l.startsWith("[!") &&
+                !l.startsWith("<") &&
+                !l.startsWith("```") &&
+                !l.startsWith("|")
+            )
+            .join(" ")
+            .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+            .replace(/[`*_>]/g, "")
+            .replace(/\u2014/g, ", ")
+            .replace(/\s+/g, " ")
+            .trim()
+        )
+        .filter((p) => p.length > 35 && !p.startsWith("-") && !p.startsWith("*"));
 
-    for (const para of rawParagraphs.slice(0, 2)) {
-      claims.push({
-        text: para.endsWith(".") ? para : `${para}.`,
-        evidence: readmePath,
-      });
+      for (const para of rawParagraphs.slice(0, 2)) {
+        claims.push({
+          text: para.endsWith(".") ? para : `${para}.`,
+          evidence: readmePath,
+        });
+      }
+
+      if (claims.length === 0 && repo.description) {
+        claims.push({
+          text: repo.description.endsWith(".") ? repo.description : `${repo.description}.`,
+          evidence: readmePath,
+        });
+      }
     }
 
-    if (claims.length === 0 && repo.description) {
+    if (claims.length === 0 && repo.description && (manifestPath || entryPath)) {
       claims.push({
         text: repo.description.endsWith(".") ? repo.description : `${repo.description}.`,
-        evidence: readmePath,
+        evidence: manifestPath || entryPath!,
       });
     }
-  }
-
-  if (claims.length === 0 && repo.description && (manifestPath || entryPath)) {
-    claims.push({
-      text: repo.description.endsWith(".") ? repo.description : `${repo.description}.`,
-      evidence: manifestPath || entryPath!,
-    });
   }
 
   // 2. Language, Scale & Source Breakdown
-  if (repo.mainLanguage !== "Unknown" && entryPath && fileSet.has(entryPath)) {
+  if (entryPath && fileSet.has(entryPath)) {
     const topLangs = repo.languageBreakdown
       .slice(0, 3)
       .map((l) => `${l.language} (${l.share}%)`)
       .join(", ");
-    claims.push({
-      text: topLangs
-        ? `The codebase spans ${repo.totalFiles.toLocaleString()} indexed files across ${repo.topFolders.length} top-level directories, led by ${topLangs}.`
-        : `The codebase is primarily written in ${repo.mainLanguage} across ${repo.totalFiles.toLocaleString()} indexed files.`,
-      evidence: entryPath,
-    });
+    if (topLangs) {
+      claims.push({
+        text: `The codebase spans ${repo.totalFiles.toLocaleString()} indexed files across ${repo.topFolders.length} top-level directories, led by ${topLangs}.`,
+        evidence: entryPath,
+      });
+    } else if (repo.mainLanguage !== "Unknown") {
+      claims.push({
+        text: `The codebase is primarily written in ${repo.mainLanguage} across ${repo.totalFiles.toLocaleString()} indexed files.`,
+        evidence: entryPath,
+      });
+    } else {
+      claims.push({
+        text: `The folder contains ${repo.totalFiles.toLocaleString()} indexed files across ${repo.topFolders.length} top-level directories.`,
+        evidence: entryPath,
+      });
+    }
   }
 
   // 3. Architecture & Top-Level Organization
@@ -774,7 +693,7 @@ function buildDeterministicSummary(repo: AnalyzedRepo): RepoSummaryInsights {
   return {
     claims: claims.filter((c) => fileSet.has(c.evidence)).slice(0, 7),
     folderDescriptions: {},
-    modelLabel: "Basic mode",
+    modelLabel: "",
   };
 }
 

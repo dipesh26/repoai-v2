@@ -44,6 +44,11 @@ class Checks(unittest.TestCase):
         self.assertIn("README.md", got)
         self.assertNotIn("logo.png", got)
 
+    def test_never_guesses_from_fixtures_and_ends_sentences(self):
+        sizes = {"README.md": 10, "fixtures/art/app.js": 10, "packages/a/src/index.js": 10}
+        self.assertEqual(chat.pick_files(sizes, ["architecture"], None, []), ["README.md", "packages/a/src/index.js"])
+        self.assertEqual(self.ok("`login_user` calls `check_token` [[src/auth.py:1-2]]"), "`login_user` calls `check_token`.")
+
     def test_long_file_keeps_the_matching_part(self):
         text = "\n".join(["x = 1"] * 400 + ["def login_user():", "    pass"])
         rows = chat.excerpt(text, ["login_user"], 1000)

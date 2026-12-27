@@ -18,14 +18,9 @@ import {
   Plus,
   User,
 } from "lucide-react";
-import { AnalyzedRepo } from "@/lib/repoAnalyzer";
-import {
-  AI_SETTINGS_EVENT,
-  clearAIKey,
-  isOwnKeyModeActive,
-  streamChatResponse,
-} from "@/lib/aiClient";
-import { ChatMessage } from "@/hooks/useWorkspaceStore";
+import { AnalyzedRepo, analyzeGitHubRepo } from "@/lib/repoAnalyzer";
+import { ChatStreamError, streamChatResponse } from "@/lib/aiClient";
+import { ChatCitation, ChatMessage } from "@/hooks/useWorkspaceStore";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { toast } from "sonner";
 
@@ -35,6 +30,8 @@ interface WorkspaceChatProps {
   messages: ChatMessage[];
   onAddMessage: (msg: ChatMessage) => void;
   onUpdateMessage: (msgId: string, updater: (msg: ChatMessage) => ChatMessage) => void;
+  onUpdateRepo?: (repo: AnalyzedRepo) => void;
+  onOpenCitation?: (path: string, startLine: number, endLine?: number) => void;
   externalPrompt?: { file?: string; message: string; autoSend: boolean } | null;
   onClearExternalPrompt?: () => void;
 }
@@ -46,12 +43,43 @@ const QUICK_PROMPTS = [
   { label: "Suggest code improvements", icon: Code },
 ];
 
+function mergeCitations(citations: ChatCitation[]): ChatCitation[] {
+  const result: ChatCitation[] = [];
+  for (const raw of citations) {
+    const startLine = Math.min(raw.startLine, raw.endLine);
+    const endLine = Math.max(raw.startLine, raw.endLine);
+    const incoming: ChatCitation = { path: raw.path, startLine, endLine };
+    let merged = false;
+
+    for (let i = 0; i < result.length; i++) {
+      const existing = result[i];
+      if (existing.path !== incoming.path) continue;
+      if (incoming.startLine <= existing.endLine && incoming.endLine >= existing.startLine) {
+        result[i] = {
+          path: existing.path,
+          startLine: Math.min(existing.startLine, incoming.startLine),
+          endLine: Math.max(existing.endLine, incoming.endLine),
+        };
+        merged = true;
+        break;
+      }
+    }
+
+    if (!merged) {
+      result.push(incoming);
+    }
+  }
+  return result;
+}
+
 export const WorkspaceChat = ({
   sessionId,
   repo,
   messages,
   onAddMessage,
   onUpdateMessage,
+  onUpdateRepo,
+  onOpenCitation,
   externalPrompt,
   onClearExternalPrompt,
 }: WorkspaceChatProps) => {
@@ -62,13 +90,7 @@ export const WorkspaceChat = ({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
-  const [ownKeyActive, setOwnKeyActive] = useState(() => isOwnKeyModeActive());
-
-  useEffect(() => {
-    const sync = () => setOwnKeyActive(isOwnKeyModeActive());
-    window.addEventListener(AI_SETTINGS_EVENT, sync);
-    return () => window.removeEventListener(AI_SETTINGS_EVENT, sync);
-  }, []);
+  const isLocalRepo = repo.source === "local";
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -99,9 +121,14 @@ export const WorkspaceChat = ({
     }
   }, [input]);
 
-  const sendMessage = async (text: string, fileCtx?: string) => {
+  const sendMessage = async (text: string, fileCtx?: string, historyOverride?: ChatMessage[]) => {
     const trimmed = text.trim();
     if (!trimmed || isStreamingRef.current) return;
+
+    if (repo.source === "local") {
+      toast.info("Chat is available for GitHub repositories only for now");
+      return;
+    }
 
     abortRef.current?.abort();
     const controller = new AbortController();
@@ -110,6 +137,15 @@ export const WorkspaceChat = ({
 
     const seq = ++msgSeqRef.current;
     const activeCtx = fileCtx || contextFile || undefined;
+    const historySource = historyOverride ?? messages;
+    const history = historySource
+      .filter((m) => (m.role === "user" || m.role === "assistant") && m.content.trim().length > 0)
+      .slice(-8)
+      .map((m) => ({
+        role: m.role,
+        content: m.content.slice(0, 4000),
+      }));
+
     const userMsg: ChatMessage = {
       id: `user-${Date.now()}-${seq}`,
       role: "user",
@@ -124,6 +160,7 @@ export const WorkspaceChat = ({
       role: "assistant",
       content: "",
       thinkingSteps: [],
+      citations: [],
       createdAt: new Date().toISOString(),
     };
 
@@ -134,16 +171,24 @@ export const WorkspaceChat = ({
 
     let accumulatedContent = "";
     const collectedSteps: string[] = [];
+    const collectedCitations: ChatCitation[] = [];
 
-    try {
-      for await (const event of streamChatResponse(trimmed, repo, activeCtx, controller.signal)) {
+    const runChatAttempt = async (targetRepo: AnalyzedRepo, hasRetriedNotIndexed: boolean): Promise<void> => {
+      for await (const event of streamChatResponse(trimmed, targetRepo, {
+        sessionId: sessionId || "",
+        fileContext: activeCtx,
+        history,
+        signal: controller.signal,
+      })) {
         if (event.type === "thinking") {
-          collectedSteps.push(event.content);
-          const stepsSnapshot = [...collectedSteps];
-          onUpdateMessage(assistantId, (m) => ({
-            ...m,
-            thinkingSteps: stepsSnapshot,
-          }));
+          if (event.content) {
+            collectedSteps.push(event.content);
+            const stepsSnapshot = [...collectedSteps];
+            onUpdateMessage(assistantId, (m) => ({
+              ...m,
+              thinkingSteps: stepsSnapshot,
+            }));
+          }
         } else if (event.type === "token") {
           accumulatedContent += event.content;
           const contentSnapshot = accumulatedContent;
@@ -151,8 +196,67 @@ export const WorkspaceChat = ({
             ...m,
             content: contentSnapshot,
           }));
+        } else if (event.type === "citation") {
+          const nextCitations = mergeCitations([
+            ...collectedCitations,
+            {
+              path: event.path,
+              startLine: event.startLine,
+              endLine: event.endLine,
+            },
+          ]);
+          collectedCitations.splice(0, collectedCitations.length, ...nextCitations);
+          const citationsSnapshot = [...collectedCitations];
+          onUpdateMessage(assistantId, (m) => ({
+            ...m,
+            citations: citationsSnapshot,
+          }));
+        } else if (event.type === "check") {
+          onUpdateMessage(assistantId, (m) => ({
+            ...m,
+            unverifiedNames: event.unverifiedNames,
+            removedSentences: event.removedSentences,
+          }));
+        } else if (event.type === "done") {
+          onUpdateMessage(assistantId, (m) => ({
+            ...m,
+            model: event.model,
+          }));
+        } else if (event.type === "error") {
+          if (event.code === "not_indexed" && !hasRetriedNotIndexed) {
+            collectedSteps.push("Commit not indexed yet. Re-analyzing repository...");
+            const stepsSnapshot = [...collectedSteps];
+            onUpdateMessage(assistantId, (m) => ({
+              ...m,
+              thinkingSteps: stepsSnapshot,
+            }));
+
+            const freshRepo = await analyzeGitHubRepo(
+              targetRepo.url || targetRepo.fullName,
+              controller.signal
+            );
+            onUpdateRepo?.(freshRepo);
+
+            accumulatedContent = "";
+            collectedCitations.length = 0;
+            onUpdateMessage(assistantId, (m) => ({
+              ...m,
+              content: "",
+              citations: [],
+            }));
+            await runChatAttempt(freshRepo, true);
+            return;
+          }
+
+          throw new ChatStreamError(event.message || "Chat request failed.", {
+            code: event.code,
+          });
         }
       }
+    };
+
+    try {
+      await runChatAttempt(repo, false);
     } catch (err) {
       if (!controller.signal.aborted) {
         const errMsg = err instanceof Error ? err.message : "Failed to generate response.";
@@ -161,7 +265,7 @@ export const WorkspaceChat = ({
           ...m,
           content: accumulatedContent
             ? `${accumulatedContent}\n\n> **Error:** ${errMsg}`
-            : `**Error:** ${errMsg}\n\nCheck your API key or connection in Settings, or switch back to **RepoAI AI**.`,
+            : `**Error:** ${errMsg}`,
         }));
       }
     } finally {
@@ -224,10 +328,10 @@ export const WorkspaceChat = ({
   };
 
   const handleRegenerate = (msgIndex: number) => {
-    if (isStreaming) return;
+    if (isStreaming || isLocalRepo) return;
     for (let i = msgIndex - 1; i >= 0; i--) {
       if (messages[i].role === "user") {
-        sendMessage(messages[i].content, messages[i].context);
+        sendMessage(messages[i].content, messages[i].context, messages.slice(0, i));
         return;
       }
     }
@@ -361,22 +465,31 @@ export const WorkspaceChat = ({
                     {msg.content ? (
                       <div className="min-w-0 w-full [overflow-wrap:anywhere] text-[15px] leading-[1.5] md:text-sm space-y-2">
                         <MarkdownRenderer content={msg.content} />
-                        {ownKeyActive &&
-                          (msg.content.startsWith("**Error:**") ||
-                            msg.content.includes("\n\n> **Error:**")) && (
-                            <div>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  clearAIKey();
-                                  toast.success("Switched to RepoAI AI");
-                                }}
-                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium bg-blue-600 hover:bg-blue-500 text-white transition-colors"
-                              >
-                                Switch to RepoAI AI
-                              </button>
-                            </div>
-                          )}
+                        {msg.citations && msg.citations.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5 pt-1">
+                            {mergeCitations(msg.citations).map((cite, cIdx) => {
+                              const fileName = cite.path.split("/").pop() || cite.path;
+                              const lineLabel =
+                                cite.endLine > cite.startLine
+                                  ? `${cite.startLine}-${cite.endLine}`
+                                  : `${cite.startLine}`;
+                              return (
+                                <button
+                                  key={`${cite.path}:${cite.startLine}-${cite.endLine}-${cIdx}`}
+                                  type="button"
+                                  onClick={() => onOpenCitation?.(cite.path, cite.startLine, cite.endLine)}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-mono bg-blue-500/10 hover:bg-blue-500/20 text-blue-600 dark:text-blue-400 border border-blue-500/20 transition-colors"
+                                  title={cite.path}
+                                >
+                                  <FileCode size={11} className="shrink-0" />
+                                  <span className="truncate max-w-[220px]">
+                                    {fileName}:{lineLabel}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
                       </div>
                     ) : (
                       <div className="flex items-center gap-2 text-xs text-zinc-400 py-1">
@@ -421,8 +534,17 @@ export const WorkspaceChat = ({
         </div>
       </div>
 
+      {/* Local folder notice */}
+      {isLocalRepo && (
+        <div className="shrink-0 px-4 md:px-6 pb-2">
+          <div className="max-w-3xl mx-auto rounded-xl bg-amber-500/10 border border-amber-500/20 px-3.5 py-2.5 text-xs text-amber-700 dark:text-amber-300">
+            Chat is available for GitHub repositories only for now
+          </div>
+        </div>
+      )}
+
       {/* Quick Prompts */}
-      {messages.length <= 2 && (
+      {!isLocalRepo && messages.length <= 2 && (
         <div className="shrink-0 px-4 md:px-6 pb-1.5 md:pb-2">
           <div className="max-w-3xl mx-auto relative">
             <div className="flex flex-nowrap md:flex-wrap gap-2 md:gap-1.5 overflow-x-auto md:overflow-visible snap-x snap-mandatory [scrollbar-width:none] [&::-webkit-scrollbar]:hidden pr-8 md:pr-0 py-1 md:py-0">
@@ -491,8 +613,10 @@ export const WorkspaceChat = ({
               ref={textareaRef}
               rows={1}
               value={input}
+              disabled={isLocalRepo}
               onChange={(e) => handleInputChange(e.target.value)}
               onKeyDown={(e) => {
+                if (isLocalRepo) return;
                 if (mentionQuery !== null && mentionMatches.length > 0) {
                   if (e.key === "ArrowDown") {
                     e.preventDefault();
@@ -522,17 +646,22 @@ export const WorkspaceChat = ({
                   setInput("");
                 }
               }}
-              placeholder="Ask anything, @ to attach file"
-              className="w-full resize-none bg-transparent text-[15px] md:text-sm text-zinc-900 dark:text-[#ececf1] placeholder:text-zinc-400 focus:outline-none leading-relaxed max-h-[96px] md:max-h-40"
+              placeholder={
+                isLocalRepo
+                  ? "Chat is available for GitHub repositories only for now"
+                  : "Ask anything, @ to attach file"
+              }
+              className="w-full resize-none bg-transparent text-[15px] md:text-sm text-zinc-900 dark:text-[#ececf1] placeholder:text-zinc-400 focus:outline-none leading-relaxed max-h-[96px] md:max-h-40 disabled:opacity-50 disabled:cursor-not-allowed"
             />
 
             <div className="mt-2 pt-2 border-t border-zinc-900/[0.06] dark:border-white/[0.06] flex items-center justify-between">
               <button
                 type="button"
+                disabled={isLocalRepo}
                 onClick={() => handleInputChange(`${input}@`)}
                 title="Attach file"
                 aria-label="Attach file"
-                className="w-11 h-11 md:w-8 md:h-8 rounded-full flex items-center justify-center text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors"
+                className="w-11 h-11 md:w-8 md:h-8 rounded-full flex items-center justify-center text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 <Plus size={18} className="md:w-4 md:h-4" />
               </button>
@@ -554,10 +683,10 @@ export const WorkspaceChat = ({
                     sendMessage(input);
                     setInput("");
                   }}
-                  disabled={!input.trim()}
+                  disabled={isLocalRepo || !input.trim()}
                   title="Send message"
                   aria-label="Send message"
-                  className={`w-11 h-11 md:w-8 md:h-8 rounded-full flex items-center justify-center transition-colors ${input.trim()
+                  className={`w-11 h-11 md:w-8 md:h-8 rounded-full flex items-center justify-center transition-colors ${!isLocalRepo && input.trim()
                     ? "bg-zinc-900 dark:bg-[#ececf1] text-white dark:text-zinc-900 hover:opacity-90"
                     : "bg-[#ededf0] dark:bg-[#2a2a2e] text-zinc-400 cursor-not-allowed"
                     }`}

@@ -51,6 +51,7 @@ interface ArtifactPaneProps {
   onNodeAction: (nodeId: string, action: "explain" | "fix" | "chat") => void;
   onToggleTechDebt: (debtId: string) => void;
   onAskAboutFile: (filePath: string) => void;
+  fileTarget?: { path: string; line?: number; endLine?: number; seq: number } | null;
 }
 
 const TABS: { id: ArtifactTabId; label: string; icon: React.ElementType }[] = [
@@ -80,6 +81,7 @@ export const ArtifactPane = ({
   onNodeAction,
   onToggleTechDebt,
   onAskAboutFile,
+  fileTarget,
 }: ArtifactPaneProps) => {
   const [viewMode, setViewMode] = useState<"rendered" | "raw">("rendered");
   const [copied, setCopied] = useState(false);
@@ -89,6 +91,7 @@ export const ArtifactPane = ({
   const [filePreview, setFilePreview] = useState<string>("");
   const [loadingFile, setLoadingFile] = useState(false);
   const [highlightLine, setHighlightLine] = useState<number | null>(null);
+  const [highlightEndLine, setHighlightEndLine] = useState<number | null>(null);
   const [wrapLines, setWrapLines] = useState(true);
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({ src: true });
   const [debtFilter, setDebtFilter] = useState<"all" | "critical" | "warning" | "info">("all");
@@ -143,9 +146,16 @@ export const ArtifactPane = ({
     setFilePreview("");
     setFileSearch("");
     setHighlightLine(null);
+    setHighlightEndLine(null);
     setExpandedFolders({ src: true });
     setSelectedPackage(null);
   }, [repoIdentityKey]);
+
+  useEffect(() => {
+    if (!fileTarget?.path) return;
+    void handleSelectFile(fileTarget.path, fileTarget.line, fileTarget.endLine);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fileTarget]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -237,9 +247,10 @@ export const ArtifactPane = ({
     toast.success(`Downloaded ${filename}`);
   };
 
-  const handleSelectFile = async (path: string, line?: number) => {
+  const handleSelectFile = async (path: string, line?: number, endLine?: number) => {
     setSelectedFile(path);
     setHighlightLine(line ?? null);
+    setHighlightEndLine(endLine ?? line ?? null);
     setLoadingFile(true);
     const content = await fetchGitHubFileContent(repo, path);
     setFilePreview(content);
@@ -580,12 +591,23 @@ export const ArtifactPane = ({
                         <div className="text-xs font-mono leading-relaxed">
                           {previewLines.map((lineText, idx) => {
                             const lineNo = idx + 1;
-                            const isTarget = lineNo === highlightLine;
+                            const isTarget =
+                              highlightLine !== null &&
+                              lineNo >= highlightLine &&
+                              lineNo <= (highlightEndLine ?? highlightLine);
                             return (
                               <div
                                 key={lineNo}
                                 id={`file-line-${lineNo}`}
-                                onClick={() => setHighlightLine(isTarget ? null : lineNo)}
+                                onClick={() => {
+                                  if (isTarget) {
+                                    setHighlightLine(null);
+                                    setHighlightEndLine(null);
+                                  } else {
+                                    setHighlightLine(lineNo);
+                                    setHighlightEndLine(lineNo);
+                                  }
+                                }}
                                 className={`flex gap-3 px-2 py-0.5 rounded cursor-pointer ${isTarget
                                   ? "bg-amber-500/15 text-zinc-900 dark:text-white"
                                   : "text-zinc-700 dark:text-zinc-300 hover:bg-zinc-900/[0.03] dark:hover:bg-white/[0.03]"
@@ -975,7 +997,7 @@ export const ArtifactPane = ({
                 <span className="text-xs font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
                   What it is
                 </span>
-                {insights?.modelLabel && (
+                {insights?.modelLabel && insights.modelLabel !== "Basic mode" && (
                   <span className="text-[11px] font-mono text-zinc-400 dark:text-zinc-500">
                     {insights.modelLabel}
                   </span>

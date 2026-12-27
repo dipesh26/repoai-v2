@@ -11,12 +11,22 @@ import {
   trimSessionForStorage,
 } from "@/lib/workspaceSync";
 
+export interface ChatCitation {
+  path: string;
+  startLine: number;
+  endLine: number;
+}
+
 export interface ChatMessage {
   id: string;
   role: "user" | "assistant";
   content: string;
   context?: string;
   thinkingSteps?: string[];
+  citations?: ChatCitation[];
+  model?: string;
+  unverifiedNames?: string[];
+  removedSentences?: number;
   progressSteps?: ProgressEvent[];
   durationMs?: number;
   createdAt: string;

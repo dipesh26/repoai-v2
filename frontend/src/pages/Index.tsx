@@ -388,6 +388,7 @@ const Index = () => {
           onSetArtifactTab={setActiveArtifact}
           onAddMessage={addMessage}
           onUpdateMessage={updateMessage}
+          onUpdateRepo={updateSessionRepo}
           onToggleTechDebt={toggleTechDebtResolved}
           onNewAnalysis={() => setViewMode("landing")}
           onOpenCommandPalette={() => setCmdOpen(true)}

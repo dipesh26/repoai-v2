@@ -42,6 +42,7 @@ interface WorkspaceLayoutProps {
   onSetArtifactTab: (tab: ArtifactTabId) => void;
   onAddMessage: (repoId: string, msg: ChatMessage) => void;
   onUpdateMessage: (repoId: string, msgId: string, updater: (msg: ChatMessage) => ChatMessage) => void;
+  onUpdateRepo?: (sessionId: string, updater: (repo: AnalyzedRepo) => AnalyzedRepo) => void;
   onToggleTechDebt: (repoId: string, debtId: string) => void;
   onNewAnalysis: () => void;
   onOpenCommandPalette: () => void;
@@ -62,6 +63,7 @@ export const WorkspaceLayout = ({
   onSetArtifactTab,
   onAddMessage,
   onUpdateMessage,
+  onUpdateRepo,
   onToggleTechDebt,
   onNewAnalysis,
   onOpenCommandPalette,
@@ -82,6 +84,19 @@ export const WorkspaceLayout = ({
   const [pinnedOpen, setPinnedOpen] = useState(true);
   const [recentsOpen, setRecentsOpen] = useState(true);
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+  const [fileTarget, setFileTarget] = useState<{
+    path: string;
+    line?: number;
+    endLine?: number;
+    seq: number;
+  } | null>(null);
+
+  const handleOpenCitation = (path: string, startLine: number, endLine?: number) => {
+    onSetArtifactTab("files");
+    setArtifactOpen(true);
+    setMobileView("artifacts");
+    setFileTarget({ path, line: startLine, endLine, seq: Date.now() });
+  };
 
   useEffect(() => {
     if (!isMobile || typeof window === "undefined" || !window.visualViewport) {
@@ -453,6 +468,8 @@ export const WorkspaceLayout = ({
                 messages={activeSession.messages}
                 onAddMessage={(msg) => onAddMessage(activeSession.id, msg)}
                 onUpdateMessage={(msgId, updater) => onUpdateMessage(activeSession.id, msgId, updater)}
+                onUpdateRepo={(updated) => onUpdateRepo?.(activeSession.id, () => updated)}
+                onOpenCitation={handleOpenCitation}
                 externalPrompt={externalPrompt}
                 onClearExternalPrompt={onClearExternalPrompt}
               />
@@ -462,6 +479,7 @@ export const WorkspaceLayout = ({
                 repo={repo}
                 activeTab={activeSession.activeArtifact}
                 onTabChange={onSetArtifactTab}
+                fileTarget={fileTarget}
                 onNodeAction={(nodeId, action) => {
                   setMobileView("chat");
                   onTriggerFilePrompt(nodeId, action);
@@ -484,6 +502,8 @@ export const WorkspaceLayout = ({
                   messages={activeSession.messages}
                   onAddMessage={(msg) => onAddMessage(activeSession.id, msg)}
                   onUpdateMessage={(msgId, updater) => onUpdateMessage(activeSession.id, msgId, updater)}
+                  onUpdateRepo={(updated) => onUpdateRepo?.(activeSession.id, () => updated)}
+                  onOpenCitation={handleOpenCitation}
                   externalPrompt={externalPrompt}
                   onClearExternalPrompt={onClearExternalPrompt}
                 />
@@ -498,6 +518,7 @@ export const WorkspaceLayout = ({
                       activeTab={activeSession.activeArtifact}
                       onTabChange={onSetArtifactTab}
                       onClose={() => setArtifactOpen(false)}
+                      fileTarget={fileTarget}
                       onNodeAction={(nodeId, action) => onTriggerFilePrompt(nodeId, action)}
                       onToggleTechDebt={(debtId) => onToggleTechDebt(activeSession.id, debtId)}
                       onAskAboutFile={(filePath) => onTriggerFilePrompt(filePath, "explain")}
