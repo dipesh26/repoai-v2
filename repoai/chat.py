@@ -81,16 +81,27 @@ def fetch(repo, sha, path):
 
 
 def excerpt(text, question_terms, budget):
-    """Return ({line_number: text}) within the budget: the whole file if it fits, else its head and the matching parts."""
+    """Return ({line_number: text}) within the budget.
+
+    The whole file if it fits. Otherwise its head, then the places that matter most: where a name from the
+    question is defined, then lines with rare words. A word found on every line counts for almost nothing.
+    """
     lines = text.split("\n")
     if len(text) <= budget:
         wanted = range(len(lines))
     else:
-        hits = [i for i, ln in enumerate(lines) if any(t in ln.lower() for t in question_terms)]
-        wanted = list(range(min(25, len(lines))))
-        for i in hits:
-            wanted += range(max(0, i - 6), min(len(lines), i + 14))
-        wanted = list(wanted) + list(range(25, len(lines)))      # fill what is left in file order
+        low = [ln.lower() for ln in lines]
+        score = [0.0] * len(lines)
+        for t in question_terms:
+            hits = [i for i, ln in enumerate(low) if t in ln]
+            defines = re.compile(rf"\b(?:function|class|def|func|const|let|var|type|interface)\s+(?:\([^)]*\)\s*)?{re.escape(t)}\b")
+            for i in hits:
+                score[i] += 1 / len(hits) + (10 if defines.search(low[i]) else 0)
+        best = sorted((i for i in range(len(lines)) if score[i]), key=lambda i: (-score[i], i))
+        wanted = list(range(min(8, len(lines))))
+        for i in best:
+            wanted += range(max(0, i - 6), min(len(lines), i + 16))
+        wanted += range(len(lines))                 # fill what is left in file order
     out, used = {}, 0
     for i in dict.fromkeys(wanted):
         row = lines[i][:300]
@@ -123,7 +134,8 @@ def read_excerpts(chosen, read, attached, words):
         text = read(path)
         if text is None or left < 500:
             continue
-        share = left // 2 if path == attached and len(chosen) > 1 else left // (len(chosen) - i)
+        focus = path == attached or posixpath.basename(path).lower() in words      # attached or named in the question
+        share = left // 2 if focus and len(chosen) > 1 else left // (len(chosen) - i)
         rows = excerpt(text, words, share)
         if rows:
             shown[path] = rows
@@ -158,9 +170,12 @@ def respond(subject, message, history, shown, words, known, router):
     for block in splitter.feed(pending) + splitter.close():
         yield from emit(checker.push(*block))
     yield from emit(checker.finish())
-    if previous is None:
+    if previous is None:                    # every block failed: keep the sentences that pass rather than say nothing
+        yield from emit(checker.salvage("".join(raw)))
+    answered = previous is not None
+    if not answered:
         yield {"type": "token", "content": NOTHING}
-    for path, first, last in sources("".join(raw), shown):
+    for path, first, last in sources("".join(raw), shown) if answered else []:
         yield {"type": "citation", "path": path, "startLine": first, "endLine": last}
     yield {"type": "check", "unverifiedNames": [], "removedSentences": checker.removed}
     yield {"type": "done", "model": reply.model, "tokens": reply.prompt_tokens + reply.completion_tokens}
@@ -236,7 +251,9 @@ def _named(name, text):
 
 def _names_exist(text, known, seen):
     """True when every code name in this piece of the answer is a real path or appears in the files shown."""
-    used = TICK.findall(text) + [n for n in CODEISH.findall(TICK.sub(" ", text)) if n not in NAMES_OK]
+    # Without backticks, a capitalised word such as ReactDOM is usually a product name, not a claim about the code.
+    used = TICK.findall(text) + [n for n in CODEISH.findall(TICK.sub(" ", text))
+                                 if n not in NAMES_OK and not (n[0].isupper() and n.isalnum())]
     for raw in used:
         name = raw.split("(")[0].strip().strip("/").rstrip(".,:;")
         if not name or name in known or _named(name, seen):
@@ -372,6 +389,17 @@ class Checker:
         if kind != "bullet":
             self.number = 0
         return [b for b in held if b[0] == "heading" or kind in ("bullet", "code")]
+
+    def salvage(self, answer):
+        """The sentences of the plain paragraphs that name nothing unknown."""
+        splitter, out = Splitter(), []
+        blocks = [b for line in answer.split("\n") for b in splitter.feed(line)] + splitter.close()
+        for kind, text in blocks:
+            if kind == "text":
+                good = [x for x in re.split(r"(?<=[.!?])\s+", text) if _names_exist(x, self.known, self.seen)]
+                if good:
+                    out.append(("text", " ".join(good)))
+        return out
 
     def finish(self):
         self.held = []

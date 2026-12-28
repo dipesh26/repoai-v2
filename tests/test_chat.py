@@ -71,6 +71,17 @@ SOURCES: [[src/auth.py:1-2]] [[src/db.py:1-3]] [[src/auth.py:2-9]]"""
         self.assertEqual(chat.without_references("**Sources:** `a.py` 80-85"), "")
         self.assertEqual(chat.without_references("Source code is in `src`."), "Source code is in `src`.")
 
+    def test_product_names_pass_and_something_is_always_salvaged(self):
+        blocks, _, removed = chat.check_answer("It also works with ReactDOM on the web.", SHOWN, set())
+        self.assertEqual(removed, 0)
+        checker = chat.Checker(SHOWN, set())
+        self.assertEqual(checker.salvage("`login_user` starts it. `nope_fn` ends it."), [("text", "`login_user` starts it.")])
+
+    def test_a_common_word_does_not_hide_the_definition(self):
+        text = "\n".join(["import react"] * 70 + ["export function useState(x) {", "}"])
+        rows = chat.excerpt(text, ["usestate", "react"], 900)
+        self.assertIn(71, rows)
+
     def test_a_name_is_highlighted_once(self):
         blocks, _, _ = chat.check_answer("`login_user` and `name`.\n\n`name` again, `login_user` too.", SHOWN, set())
         self.assertEqual(blocks[1][1], "name again, `login_user` too.")
