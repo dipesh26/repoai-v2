@@ -48,6 +48,7 @@ class Reply:
     seconds: float = 0.0
     finish: str = ""
     headers: dict = field(default_factory=dict)
+    chunks: object = None            # set for a streamed reply: yields pieces of text as they arrive
 
 
 def parse_duration(text):
@@ -103,6 +104,32 @@ class Client:
         req = urllib.request.Request(self.base + path, data=json.dumps(body).encode(), method="POST",
                                      headers={"Content-Type": "application/json", "User-Agent": "repoai-v2", **self._headers()})
         return _send(req, timeout)
+
+    def _open_stream(self, path, body, timeout):
+        """Send a request for a streamed answer. Errors raise here, before any text, so the router can fall back."""
+        req = urllib.request.Request(self.base + path, data=json.dumps(body).encode(), method="POST",
+                                     headers={"Content-Type": "application/json", "User-Agent": "repoai-v2", **self._headers()})
+        try:
+            return urllib.request.urlopen(req, timeout=timeout)
+        except urllib.error.HTTPError as e:
+            text = e.read().decode("utf-8", "replace")
+            headers = {k.lower(): v for k, v in e.headers.items()}
+            e.close()
+            raise self.classify(e.code, headers, text)
+        except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as e:
+            raise Unavailable(f"network: {type(e).__name__}")
+
+    @staticmethod
+    def _events(response):
+        """The JSON payloads of a server-sent event stream."""
+        try:
+            with response:
+                for raw in response:
+                    line = raw.decode("utf-8", "replace").strip()
+                    if line.startswith("data:") and line[5:].strip() != "[DONE]":
+                        yield json.loads(line[5:])
+        except (TimeoutError, ConnectionError, OSError, ValueError) as e:
+            raise Unavailable(f"stream: {type(e).__name__}")
 
     def classify(self, status, headers, body):
         low = body.lower()
@@ -167,6 +194,27 @@ class GeminiClient(Client):
                      cand.get("finishReason", ""), {})
 
 
+    def stream(self, model, prompt, max_tokens, temperature=0.2, timeout=60):
+        body = {"contents": [{"parts": [{"text": prompt}]}],
+                "generationConfig": {"maxOutputTokens": max_tokens, "temperature": temperature}}
+        response = self._open_stream(f"/models/{urllib.parse.quote(model, safe='-._')}:streamGenerateContent?alt=sse",
+                                     body, timeout)
+        reply = Reply("", "gemini", model)
+
+        def chunks():
+            for js in self._events(response):
+                usage = js.get("usageMetadata", {})
+                reply.prompt_tokens = usage.get("promptTokenCount", reply.prompt_tokens)
+                reply.completion_tokens = usage.get("candidatesTokenCount", reply.completion_tokens)
+                cand = (js.get("candidates") or [{}])[0]
+                text = "".join(p.get("text", "") for p in (cand.get("content") or {}).get("parts") or []
+                               if not p.get("thought"))
+                if text:
+                    yield text
+        reply.chunks = chunks()
+        return reply
+
+
 class GroqClient(Client):
     provider = "groq"
 
@@ -194,3 +242,21 @@ class GroqClient(Client):
         return Reply(((choice.get("message") or {}).get("content") or ""), "groq", model,
                      usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0), secs,
                      choice.get("finish_reason", ""), keep)
+
+    def stream(self, model, prompt, max_tokens, temperature=0.2, timeout=60):
+        body = {"model": model, "messages": [{"role": "user", "content": prompt}],
+                "max_tokens": max_tokens, "temperature": temperature, "stream": True}
+        response = self._open_stream("/chat/completions", body, timeout)
+        keep = {k.lower(): v for k, v in response.headers.items() if k.lower().startswith("x-ratelimit")}
+        reply = Reply("", "groq", model, headers=keep)
+
+        def chunks():
+            for js in self._events(response):
+                usage = (js.get("x_groq") or {}).get("usage") or js.get("usage") or {}
+                reply.prompt_tokens = usage.get("prompt_tokens", reply.prompt_tokens)
+                reply.completion_tokens = usage.get("completion_tokens", reply.completion_tokens)
+                text = ((js.get("choices") or [{}])[0].get("delta") or {}).get("content")
+                if text:
+                    yield text
+        reply.chunks = chunks()
+        return reply

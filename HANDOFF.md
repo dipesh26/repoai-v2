@@ -43,6 +43,8 @@ Speed (27 Dec): Go parses only the file head (imports) + pattern symbols. Above 
 
 Chat v2 (27 Dec, user said Go). Approved steps: 1 natural answers, 2 balanced check (a block with a nonexistent name is removed whole), 3 keyword search over function/class names and contents plus imported files, 4 chips use real data (summary, Code Map, Tech Debt, dependencies), 5 embeddings if free limits allow (need AI Studio and Groq limit pages). Steps 1-2 written, not run with a real model. The older per-sentence citation rule for chat is replaced.
 
+Chat v3 (28 Dec): no fixed answer shape; follow-ups don't repeat; made-up examples allowed and labelled; line references stripped from text; a name is highlighted once; real streaming from Groq and Gemini, each paragraph checked then sent a few words at a time. NOT run with a real model.
+
 Order: 1 connect frontend, 2 limits/cache/Supabase check, 3 Go + longer budgets + saved results, 4 chat (+ AI split, verify endpoint), 5 C/C++ then Linux and TensorFlow, 6 other languages. Demo 31 Dec, freeze 28 Dec.
 
 Not done: browser test of the new frontend and CORS, Go/C/C++, longer budgets, saved results, cache, limits, chat, AI split, verify endpoint. The AI `purpose` text is not verified. 936 React files had syntax errors.

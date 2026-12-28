@@ -13,6 +13,7 @@ BUSY_RETRY_S = 20
 LIMIT_PER_HOUR = 20              # uncached analyses per signed-in user, or per IP for guests
 USER_CHECK_TTL_S = 60
 CHAT_PER_HOUR = 40
+CHAT_TYPE_DELAY_S = 0.02        # pause between small pieces of a checked paragraph, so it appears gradually
 CHAT_FILES = 5                   # files read for one question
 CHAT_CONTEXT_CHARS = 12000       # kept small for the free-tier tokens-per-minute limits
 LOCAL_SUMMARY_FILES = 12         # files a browser may send to summarise a local folder

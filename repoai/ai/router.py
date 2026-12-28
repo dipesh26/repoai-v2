@@ -119,7 +119,7 @@ class Router:
             pass
 
     # ---------------------------------------------------------------- the call
-    def call(self, stage, prompt, max_tokens, budget_s=30.0, pin=None, temperature=0.2, per_call_timeout=20.0):
+    def call(self, stage, prompt, max_tokens, budget_s=30.0, pin=None, temperature=0.2, per_call_timeout=20.0, stream=False):
         est_in = max(1, len(prompt) // 3)            # rough: about 3 characters per token
         tokens = est_in + max_tokens
         deadline = self.clock() + budget_s
@@ -141,7 +141,7 @@ class Router:
                     if not ok:
                         attempts.append({"model": model, "outcome": "skipped", "why": why})
                         continue
-            reply = self._try(client, provider, model, prompt, max_tokens, temperature, deadline, tokens, attempts, per_call_timeout)
+            reply = self._try(client, provider, model, prompt, max_tokens, temperature, deadline, tokens, attempts, per_call_timeout, stream)
             if reply:
                 self.provenance.record(stage, reply, attempts)
                 return reply
@@ -149,7 +149,7 @@ class Router:
                 raise PinnedModelUnavailable(attempts)
         raise AllModelsUnavailable(attempts)
 
-    def _try(self, client, provider, model, prompt, max_tokens, temperature, deadline, tokens, attempts, per_call_timeout=20.0):
+    def _try(self, client, provider, model, prompt, max_tokens, temperature, deadline, tokens, attempts, per_call_timeout=20.0, stream=False):
         for attempt in (1, 2):
             remaining = deadline - self.clock()
             if remaining <= 1:
@@ -157,7 +157,7 @@ class Router:
                 return None
             self._reserve(provider, model, tokens)
             try:
-                reply = client.generate(model, prompt, max_tokens, temperature, timeout=min(per_call_timeout, max(5, remaining)))
+                reply = (client.stream if stream else client.generate)(model, prompt, max_tokens, temperature, timeout=min(per_call_timeout, max(5, remaining)))
                 attempts.append({"model": model, "outcome": "ok"})
                 self._learn(provider, model, reply)
                 return reply

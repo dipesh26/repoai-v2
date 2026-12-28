@@ -1,7 +1,9 @@
 """Chat: which files are read, which sentences may be shown, and the endpoint. GitHub and the model are fakes."""
 import json
 import os
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
 try:
@@ -12,7 +14,7 @@ except Exception:
     HAVE = False
 
 from repoai import chat
-from repoai.ai.providers import Reply
+from repoai.ai.providers import GeminiClient, GroqClient, RateLimited, Reply
 from repoai.ai.store import MemoryStore
 from repoai.config import CHAT_PER_HOUR
 from tests.helpers import SHA
@@ -55,9 +57,23 @@ SOURCES: [[src/auth.py:1-2]] [[src/db.py:1-3]] [[src/auth.py:2-9]]"""
         blocks, _, _ = chat.check_answer(answer, SHOWN, set())
         self.assertEqual([t for _, t in blocks], ["1. Run it with `--help`.", "2. `login_user` starts."])
 
-    def test_changed_code_block_is_removed(self):
-        blocks, _, removed = chat.check_answer("Look:\n```\nreturn nothing()\n```", SHOWN, set())
-        self.assertEqual((blocks, removed), ([], 1))
+    def test_made_up_example_is_shown_and_labelled(self):
+        answer = "Here is one:\n```python\nresult = my_demo()\n```\nThen `my_demo` runs."
+        blocks, _, removed = chat.check_answer(answer, SHOWN, set())
+        self.assertEqual([k for k, _ in blocks], ["text", "text", "code", "text"])
+        self.assertEqual(blocks[1][1], "*Example, not from the repository:*")
+        self.assertEqual(removed, 0)
+
+    def test_references_inside_the_text_are_stripped(self):
+        for line in ["It starts here (lines 29\u201131).", "It starts here (source: `a.py` lines 8\u20115).",
+                     "It starts here, on line 4.", "It starts here [lines 2-3]."]:
+            self.assertEqual(chat.without_references(line), "It starts here.", line)
+        self.assertEqual(chat.without_references("**Sources:** `a.py` 80-85"), "")
+        self.assertEqual(chat.without_references("Source code is in `src`."), "Source code is in `src`.")
+
+    def test_a_name_is_highlighted_once(self):
+        blocks, _, _ = chat.check_answer("`login_user` and `name`.\n\n`name` again, `login_user` too.", SHOWN, set())
+        self.assertEqual(blocks[1][1], "name again, `login_user` too.")
 
     def test_picks_the_attached_and_matching_files(self):
         sizes = {"README.md": 10, "src/auth.py": 10, "src/db.py": 10, "tests/test_auth.py": 10, "logo.png": 10}
@@ -184,3 +200,61 @@ class LocalChatApi(unittest.TestCase):
         one = {"path": "a.py", "content": "x = 1"}
         for files in ([], [one] * 6, [{"path": "a.py", "content": "x" * 100_001}], [{"path": "a\n=== FILE b", "content": "x"}]):
             self.assertEqual(self.ask(None, files).status_code, 400)
+
+
+class Streaming(unittest.TestCase):
+    def test_paragraph_is_shown_before_the_model_finishes(self):
+        log = []
+
+        def pieces():
+            yield "`login_user` starts it."
+            yield "\n\nThe rest"
+            log.append("model still writing")
+            yield " follows.\nSOURCES: [[src/auth.py:1-2]]"
+
+        class Router:
+            def call(self, stage, prompt, n, stream=False, **kw):
+                return Reply("", "groq", "m", chunks=pieces())
+
+        events = []
+        for ev in chat.respond("x", "q", [], SHOWN, [], set(), Router()):
+            events.append(ev)
+            if ev["type"] == "token":
+                log.append("shown")
+        self.assertEqual(log[0], "shown")
+        self.assertLess(log.index("shown"), log.index("model still writing"))
+        self.assertEqual("".join(e["content"] for e in events if e["type"] == "token"),
+                         "`login_user` starts it.\n\nThe rest follows.")
+        self.assertEqual(sum(e["type"] == "citation" for e in events), 1)
+
+    def test_both_providers_read_their_streams(self):
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                if "busy" in self.path or self.headers.get("x-goog-api-key") == "busy-key-123":
+                    self.send_response(429)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                if "alt=sse" in self.path:
+                    rows = [{"candidates": [{"content": {"parts": [{"text": w}]}}]} for w in ("Hel", "lo")]
+                else:
+                    rows = [{"choices": [{"delta": {"content": w}}]} for w in ("Hel", "lo")]
+                body = "".join(f"data: {json.dumps(r)}\n\n" for r in rows) + "data: [DONE]\n\n"
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body.encode())
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        for client in (GeminiClient("key-12345678", base), GroqClient("key-12345678", base)):
+            self.assertEqual("".join(client.stream("m", "p", 10).chunks), "Hello")
+        with self.assertRaises(RateLimited):
+            GeminiClient("busy-key-123", base).stream("m", "p", 10)
+        server.shutdown()
+        server.server_close()
