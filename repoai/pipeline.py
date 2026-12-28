@@ -249,17 +249,24 @@ def analyze(repo, ref="HEAD", budget_s=TIME_BUDGET_S, extractor=None, clock=time
                            "languages": result["languages"], "top_dirs": result["top_dirs"], "external": result["external"],
                            "unsupported": result["unsupported"]}
                     readme_path = next((q for q in sorted(paths) if "/" not in q and q.lower().startswith("readme")), None)
-                    for e in tasks.run_ai(router, ctx, pins=ai_pins):
+                    # The app needs one summary. A few small-model file notes feed it, all at once, on a short clock.
+                    quick = ({"summary_files": 6, "workers": 6, "summary_budget_s": 8.0, "call_timeout_s": 7,
+                              "with_overview": False} if emit == "frontend" else {})
+                    for e in tasks.run_ai(router, ctx, pins=ai_pins, **quick):
                         kind = e.pop("event")
                         if kind == "ai" and emit == "frontend":
                             insights = frontend_map.insights_from_ai(e["ai"], paths, indeg, readme_path)
+                            yield ev("stage", stage="ai_overview")
                             try:
                                 from .ai import summary
+                                ctx["file_notes"] = e["ai"]["files"]
                                 insights["summary"], _ = summary.write(router, repo_obj, ctx)
                                 evidence = readme_path or "repository"
                                 insights["claims"] = [{"text": f"{s['title']}: " + " ".join(s["items"]), "evidence": evidence}
                                                       for s in insights["summary"]]
                                 insights["modelLabel"] = ""          # no model name on the summary card
+                                insights["folderDescriptions"] = summary.folder_descriptions(
+                                    insights["summary"], {f["name"] for f in repo_obj["topFolders"]})
                                 if not readme_path:
                                     insights["generatedReadme"] = summary.readme(repo.split("/")[-1], insights["summary"])
                             except Exception as err:

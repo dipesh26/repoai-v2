@@ -38,3 +38,10 @@ class Summary(unittest.TestCase):
         self.assertLessEqual(len(text), summary.PROMPT_CHARS)
         self.assertIn("Code file src/a.py", text)
         self.assertNotIn("SECRET_IN_TEST", text)
+
+
+class Folders(unittest.TestCase):
+    def test_folder_descriptions_come_from_the_organised_section(self):
+        sections = [{"title": "How it is organised", "bullets": True,
+                     "items": ["`cmd` \u2013 entry points.", "`pkg/`: core code.", "`nope` - x.", "Plain line."]}]
+        self.assertEqual(summary.folder_descriptions(sections, {"cmd", "pkg"}), {"cmd": "entry points.", "pkg": "core code."})

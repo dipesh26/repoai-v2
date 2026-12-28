@@ -43,6 +43,9 @@ def material(repo_obj, ctx):
     parts.append("Top folders and their largest subfolders:\n" + "\n".join(folders))
     parts.append("Languages: " + ", ".join(f"{x['language']} {x['share']}%" for x in repo_obj["languageBreakdown"]))
     parts.append("Most imported libraries: " + ", ".join(list(ctx["external"])[:15]))
+    notes = [f"- {p}: {d['summary']}" for p, d in (ctx.get("file_notes") or {}).items() if d.get("summary")]
+    if notes:
+        parts.append("What some key files do (written by a smaller model, already name-checked):\n" + "\n".join(notes)[:2000])
     text = "\n\n".join(parts)
     code = [k["path"] for k in ctx["key_files"] if os.path.splitext(k["path"])[1].lower() in LANG_BY_EXT
             and not any(d in LOW_PRIORITY_DIRS or d == "vendor" for d in k["path"].split("/")[:-1])]
@@ -129,3 +132,16 @@ def readme(name, sections):
         if s["bullets"]:
             out.append("")
     return "\n".join(out).strip() + "\n"
+
+
+def folder_descriptions(sections, folders):
+    """The "How it is organised" bullets that start with a top folder name, for the structure list."""
+    out = {}
+    for s in sections:
+        if s["title"] != "How it is organised":
+            continue
+        for item in s["items"]:
+            m = re.match(r"`?([\w.-]+)/?`?\s*[:\u2013\u2014,-]\s*(.+)", item)
+            if m and m[1] in folders:
+                out[m[1]] = m[2].strip().replace("`", "")
+    return out

@@ -45,6 +45,8 @@ Chat v2 (27 Dec, user said Go). Approved steps: 1 natural answers, 2 balanced ch
 
 Chat v3 (28 Dec): no fixed answer shape; follow-ups don't repeat; made-up examples allowed and labelled; line references stripped from text; a name is highlighted once; real streaming from Groq and Gemini, each paragraph checked then sent a few words at a time. NOT run with a real model.
 
+Summary speed (28 Dec): for the app, the old overview call is gone; 6 file notes run in parallel (8 s cap) and feed the single `report` call. Folder descriptions come from the summary. NOT timed with real models.
+
 Order: 1 connect frontend, 2 limits/cache/Supabase check, 3 Go + longer budgets + saved results, 4 chat (+ AI split, verify endpoint), 5 C/C++ then Linux and TensorFlow, 6 other languages. Demo 31 Dec, freeze 28 Dec.
 
 Not done: browser test of the new frontend and CORS, Go/C/C++, longer budgets, saved results, cache, limits, chat, AI split, verify endpoint. The AI `purpose` text is not verified. 936 React files had syntax errors.

@@ -170,7 +170,8 @@ def choose_files(key_files, limit):
     return out
 
 
-def run_ai(router, ctx, workers=4, summary_files=10, summary_budget_s=20.0, overview_budget_s=28.0, pins=None):
+def run_ai(router, ctx, workers=4, summary_files=10, summary_budget_s=20.0, overview_budget_s=28.0, pins=None,
+           with_overview=True, call_timeout_s=14):
     """Yield events. ctx has: repo, commit, paths, index, facts, key_files, languages, top_dirs, external,
     unsupported, lang_of, read(path)."""
     pins = pins or {}
@@ -192,7 +193,7 @@ def run_ai(router, ctx, workers=4, summary_files=10, summary_budget_s=20.0, over
         jobs[p] = file_prompt(ctx["repo"], p, lang, lines, imports, names, _cut(data, FILE_CHARS))
 
     def describe(path, prompt):
-        reply = router.call("summary", prompt, 400, budget_s=summary_budget_s, pin=pins.get("summary"), per_call_timeout=14)
+        reply = router.call("summary", prompt, 400, budget_s=summary_budget_s, pin=pins.get("summary"), per_call_timeout=call_timeout_s)
         obj = parse_json_loose(reply.text)
         if obj is None:
             raise ValueError("unreadable answer")
@@ -221,7 +222,7 @@ def run_ai(router, ctx, workers=4, summary_files=10, summary_budget_s=20.0, over
     summaries_s = round(time.perf_counter() - t0, 2)
 
     overview = None
-    if not stop:
+    if not stop and with_overview:
         yield {"event": "stage", "stage": "ai_overview"}
         t1 = time.perf_counter()
         try:
