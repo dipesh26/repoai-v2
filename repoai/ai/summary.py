@@ -8,13 +8,12 @@ import os
 import posixpath
 import re
 
-from ..chat import CODEISH, COMMON, TICK
+from ..chat import CODEISH, NAMES_OK, TICK
 from ..config import LANG_BY_EXT, LOW_PRIORITY_DIRS, MANIFESTS
 
 SECTIONS = ["What it is", "What it can do", "How it works", "How it is organised", "Built with", "Where to start"]
 PROMPT_CHARS = 14000          # keeps prompt plus answer under the free per-minute token limit of the large model
 EXCERPT_CHARS = 900
-NAMES_OK = COMMON | {"Node.js", "Next.js", "Vue.js", "React.js", "Express.js", "D3.js"}
 
 
 def _text(data, limit):

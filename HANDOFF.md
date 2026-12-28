@@ -41,6 +41,8 @@ README draft + local summary (27 Dec, user request): GitHub repos with no README
 
 Speed (27 Dec): Go parses only the file head (imports) + pattern symbols. Above 1500 code files: vendor/third_party/test-data folders are listed, not read; JS/TS imports read by guarded pattern, exact parser when doubtful. Sandbox, parsing CPU only: Kubernetes 18.2 -> 2.8 s (imports identical), React 11.0 -> 0.9 s (7 files differ: Flow files the exact parser failed on). CACHE_VERSION 6. NOT yet timed on Vercel. Frontend: user wants the workspace to open only when summary and all tabs are ready.
 
+Chat v2 (27 Dec, user said Go). Approved steps: 1 natural answers, 2 balanced check (a block with a nonexistent name is removed whole), 3 keyword search over function/class names and contents plus imported files, 4 chips use real data (summary, Code Map, Tech Debt, dependencies), 5 embeddings if free limits allow (need AI Studio and Groq limit pages). Steps 1-2 written, not run with a real model. The older per-sentence citation rule for chat is replaced.
+
 Order: 1 connect frontend, 2 limits/cache/Supabase check, 3 Go + longer budgets + saved results, 4 chat (+ AI split, verify endpoint), 5 C/C++ then Linux and TensorFlow, 6 other languages. Demo 31 Dec, freeze 28 Dec.
 
 Not done: browser test of the new frontend and CORS, Go/C/C++, longer budgets, saved results, cache, limits, chat, AI split, verify endpoint. The AI `purpose` text is not verified. 936 React files had syntax errors.

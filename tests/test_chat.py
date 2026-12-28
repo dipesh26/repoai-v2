@@ -21,21 +21,43 @@ SHOWN = {"src/auth.py": {1: "def login_user(name):", 2: "    return check_token(
 
 
 class Checks(unittest.TestCase):
-    def ok(self, line, known=()):
-        return chat.check_line(line, SHOWN, set(known))[0]
+    ANSWER = """Signing in starts in `login_user`, which asks for a token check.
 
-    def test_supported_sentence_is_kept_without_its_citation_marker(self):
-        self.assertEqual(self.ok("`login_user` calls `check_token`. [[src/auth.py:1-2]]"), "`login_user` calls `check_token`.")
+It is a small function, so it is easy to follow.
 
-    def test_unsupported_sentences_are_dropped(self):
-        for line in ["`login_user` logs in.",                               # no citation
-                     "`login_user` logs in. [[src/db.py:1]]",               # file not shown
-                     "`login_user` logs in. [[src/auth.py:1-9]]",           # lines not shown
-                     "`delete_user` removes it. [[src/auth.py:1-2]]",       # name not in the lines
-                     "It uses deleteUser for this. [[src/auth.py:1-2]]",    # same, without backticks
-                     "`login` is here. [[src/auth.py:1-2]]",                # only part of a name
-                     "This is very fast. [[src/auth.py:1-2]]"]:             # nothing to check
-            self.assertIsNone(self.ok(line), line)
+### Steps
+- `login_user` receives a name.
+- `drop_all` then wipes the database.
+- It hands the name to `check_token`.
+
+```python
+    return check_token(name)
+```
+
+### Invented
+- See `ghost.py`.
+
+SOURCES: [[src/auth.py:1-2]] [[src/db.py:1-3]] [[src/auth.py:2-9]]"""
+
+    def test_natural_answer_keeps_structure_and_removes_invented_points_whole(self):
+        blocks, cited, removed = chat.check_answer(self.ANSWER, SHOWN, chat.known_names(["src/auth.py"]))
+        text = "\n".join(b for _, b in blocks)
+        self.assertEqual([k for k, _ in blocks], ["text", "text", "heading", "bullet", "bullet", "code"])
+        self.assertIn("so it is easy to follow.", text)          # a plain sentence needs no code name
+        self.assertNotIn("drop_all", text)
+        self.assertNotIn("Invented", text)                        # a heading with nothing left goes too
+        self.assertNotIn("[[", text)
+        self.assertEqual(removed, 2)
+        self.assertEqual(cited, [("src/auth.py", 1, 2), ("src/auth.py", 2, 2)])
+
+    def test_options_are_fine_and_steps_are_renumbered(self):
+        answer = "1. Run it with `--help`.\n2. `nope_fn` runs.\n3. `login_user` starts."
+        blocks, _, _ = chat.check_answer(answer, SHOWN, set())
+        self.assertEqual([t for _, t in blocks], ["1. Run it with `--help`.", "2. `login_user` starts."])
+
+    def test_changed_code_block_is_removed(self):
+        blocks, _, removed = chat.check_answer("Look:\n```\nreturn nothing()\n```", SHOWN, set())
+        self.assertEqual((blocks, removed), ([], 1))
 
     def test_picks_the_attached_and_matching_files(self):
         sizes = {"README.md": 10, "src/auth.py": 10, "src/db.py": 10, "tests/test_auth.py": 10, "logo.png": 10}
@@ -44,10 +66,9 @@ class Checks(unittest.TestCase):
         self.assertIn("README.md", got)
         self.assertNotIn("logo.png", got)
 
-    def test_never_guesses_from_fixtures_and_ends_sentences(self):
+    def test_never_guesses_from_fixtures(self):
         sizes = {"README.md": 10, "fixtures/art/app.js": 10, "packages/a/src/index.js": 10}
         self.assertEqual(chat.pick_files(sizes, ["architecture"], None, []), ["README.md", "packages/a/src/index.js"])
-        self.assertEqual(self.ok("`login_user` calls `check_token` [[src/auth.py:1-2]]"), "`login_user` calls `check_token`.")
 
     def test_long_file_keeps_the_matching_part(self):
         text = "\n".join(["x = 1"] * 400 + ["def login_user():", "    pass"])
@@ -85,7 +106,7 @@ class ChatApi(unittest.TestCase):
         return [json.loads(x) for x in r.text.splitlines() if x]
 
     def test_only_checked_sentences_are_streamed(self):
-        router = FakeRouter("`login_user` calls `check_token`. [[src/auth.py:1-2]]\n`drop_all` wipes data. [[src/auth.py:1]]")
+        router = FakeRouter("`login_user` calls `check_token`.\n\n`drop_all` wipes data.\nSOURCES: [[src/auth.py:1-2]]")
         events = self.events(self.ask(router, history=[{"role": "user", "content": "hi"}, "junk"]))
         text = "".join(e["content"] for e in events if e["type"] == "token")
         self.assertIn("check_token", text)
@@ -141,9 +162,9 @@ class LocalChatApi(unittest.TestCase):
         return [json.loads(x) for x in r.text.splitlines() if x]
 
     def test_checked_answer_from_sent_files_and_nothing_is_stored(self):
-        router = FakeRouter("`login_user` calls `check_token`. [[app/auth.py:1-2]]\n`wipe` runs. [[app/auth.py:1]]")
+        router = FakeRouter("`login_user` calls `check_token`.\n\n`wipe_all` runs.\nSOURCES: [[app/auth.py:1-2]]")
         events = self.events(self.ask(router, [{"path": "app/auth.py", "content": self.CODE}]))
-        self.assertEqual("".join(e["content"] for e in events if e["type"] == "token"), "`login_user` calls `check_token`. ")
+        self.assertEqual("".join(e["content"] for e in events if e["type"] == "token").strip(), "`login_user` calls `check_token`.")
         self.assertEqual(events[-1]["type"], "done")
         self.assertFalse(any("check_token" in str(v) for v in self.store.d.values()))
 
