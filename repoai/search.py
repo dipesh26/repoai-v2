@@ -54,7 +54,7 @@ def symbol_scores(index, terms):
     for found in hits.values():
         rare = math.log(1 + len(names) / len(found))
         for path, strength in found.items():
-            scores[path] = scores.get(path, 0) + strength * rare / (4 if _low_priority(path) else 1)
+            scores[path] = scores.get(path, 0) + strength * rare / (4 if _low_priority(path) else 2 if "debug" in path.lower() or "legacy" in path.lower() else 1)
     return scores
 
 

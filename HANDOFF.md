@@ -49,6 +49,8 @@ Summary speed (28 Dec): for the app, the old overview call is gone; 6 file notes
 
 Chat step 3 (29 Dec): `repoai/search.py`. The analysis saves a name-and-import index (Upstash, `idx:` key); chat ranks files by path and defined names, follows imports, reads up to 10 files / 36k chars, 10k on the Groq retry. Chat chain: Gemini Lite models first, then Groq. Full file contents are not indexed. CACHE_VERSION 7. NOT run with real models.
 
+Chat step 4 (29 Dec): `repoai/facts.py` gives the four chips (and short typed forms) data from the saved analysis; GitHub only, no frontend change. No greetings, examples only on request, fallback sources. NOT run with a real model. Local-folder chips still send only files.
+
 Order: 1 connect frontend, 2 limits/cache/Supabase check, 3 Go + longer budgets + saved results, 4 chat (+ AI split, verify endpoint), 5 C/C++ then Linux and TensorFlow, 6 other languages. Demo 31 Dec, freeze 28 Dec.
 
 Not done: browser test of the new frontend and CORS, Go/C/C++, longer budgets, saved results, cache, limits, chat, AI split, verify endpoint. The AI `purpose` text is not verified. 936 React files had syntax errors.

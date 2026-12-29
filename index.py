@@ -270,7 +270,7 @@ def chat_route(body: ChatBody, request: Request):
     entry = gate.load(store, repo, sha) or {}
     start_here = [s.get("path") for s in entry.get("repo", {}).get("startHere", [])]
     return ndjson(chat.answer(repo, sha, message, history, body.fileContext, start_here, make_router(),
-                              gate.load_index(store, repo, sha)))
+                              gate.load_index(store, repo, sha), entry))
 
 
 def clean_history(history):
