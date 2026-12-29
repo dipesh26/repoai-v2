@@ -47,7 +47,8 @@ def build_chains(infos):
         "overview": main + g["large"] + rest + q["large"],
         # The plain-language summary: larger models first, small ones when their daily quota is used up.
         "report": q["large"] + g["large"] + main + rest,
-        "chat": q["large"] + q["small"] + g["small"],
+        # Gemini first: its per-minute limit is large enough for much more code. Groq is the fast backup.
+        "chat": main + rest + q["large"] + q["small"],
     }
 
 

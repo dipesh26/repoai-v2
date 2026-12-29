@@ -13,7 +13,7 @@ import zipfile
 from collections import Counter
 from datetime import datetime, timezone
 
-from . import frontend_map, github, graph, resolve
+from . import frontend_map, github, graph, resolve, search
 from .config import BIG_REPO_FILES, NOT_OUR_CODE, TEST_DATA
 from .config import (LANG_BY_EXT, LOW_PRIORITY_DIRS, MAX_FILE_BYTES, MIN_FILES_FOR_AI, PROGRESS_EVERY_S, SCHEMA,
                      ST_BUDGET, ST_LINK, ST_NOT_CODE, ST_NOT_IN_ARCHIVE, ST_PARSE_ERROR, ST_PARSED, ST_SKIPPED,
@@ -33,7 +33,7 @@ def priority(path):
     return (1 if low else 0, path.count("/"), path)
 
 
-def analyze(repo, ref="HEAD", budget_s=TIME_BUDGET_S, extractor=None, clock=time.perf_counter, router=None, ai_pins=None, emit="legacy"):
+def analyze(repo, ref="HEAD", budget_s=TIME_BUDGET_S, extractor=None, clock=time.perf_counter, router=None, ai_pins=None, emit="legacy", on_index=None):
     t0 = clock()
     deadline = t0 + budget_s
     cpu0 = time.process_time()
@@ -229,6 +229,8 @@ def analyze(repo, ref="HEAD", budget_s=TIME_BUDGET_S, extractor=None, clock=time
                 return zr.read(name) if name else None
 
             indeg = Counter(d for _, d in edges)
+            if on_index:
+                on_index(search.build_index(facts, edges))
             if emit == "frontend":
                 repo_obj = frontend_map.build_repo(
                     repo=repo, sha=sha, meta=meta, paths=paths, sizes=size_of, status=status, edges=edges,

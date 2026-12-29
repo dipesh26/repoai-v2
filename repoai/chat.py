@@ -11,14 +11,17 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
-from . import github
-from .config import (CHAT_TYPE_DELAY_S, CHAT_CITE_LINES, CHAT_CONTEXT_CHARS, CHAT_FILES, ENTRY_NAMES, LANG_BY_EXT, LOW_PRIORITY_DIRS,
+from . import github, search
+from .ai.router import AllModelsUnavailable
+from .config import (CHAT_TYPE_DELAY_S, CHAT_CITE_LINES, CHAT_CONTEXT_CHARS, CHAT_FILES, CHAT_LOCAL_FILES, CHAT_SMALL_CHARS, ENTRY_NAMES, LANG_BY_EXT, LOW_PRIORITY_DIRS,
                      MAX_FILE_BYTES, OTHER_LANGS)
 
 TEXT_EXT = set(LANG_BY_EXT) | set(OTHER_LANGS) | {".md", ".rst", ".txt", ".json", ".toml", ".yaml", ".yml", ".cfg", ".ini", ".mod"}
 STOP = set("the and for with how what why where when does this that are was from into about which can you please explain "
-           "file files code repo repository project work works used use show tell me its not".split())
+           "file files code repo repository project work works used use show tell me its not simple example examples give "
+           "another more again detail details mean means".split())
 COMMON = {"JavaScript", "TypeScript", "GitHub", "GitLab", "PowerShell", "macOS", "GraphQL", "WebSocket", "YouTube"}
 CITE = re.compile(r"\[\[\s*([^\[\]]+?)\s*:\s*(\d+)(?:\s*-\s*(\d+))?\s*\]\]")
 TICK = re.compile(r"`([^`]+)`")
@@ -36,12 +39,18 @@ def terms(texts):
     for text in texts:
         for w in re.findall(r"[A-Za-z_][\w.-]{2,}", text):
             words += [w.lower().strip(".-")] + [p.lower() for p in re.split(r"[_.-]", w) if len(p) > 2]
-    return [w for w in dict.fromkeys(words) if w not in STOP]
+    words = [w for w in dict.fromkeys(words) if w not in STOP]
+    # "parsed", "parsing" and "parses" should find "parse" and "parser"
+    stems = [w[: -len(end)] for w in words for end in ("ing", "ed", "s") if w.endswith(end) and len(w) - len(end) >= 4
+             and "." not in w and "_" not in w]
+    return list(dict.fromkeys(words + [s for s in stems if s not in STOP]))
 
 
-def pick_files(sizes, question_terms, attached, start_here):
+def pick_files(sizes, question_terms, attached, start_here, index=None):
     """The attached file, then files whose path matches the question, then the README and entry points."""
     usable = [p for p, n in sizes.items() if posixpath.splitext(p)[1].lower() in TEXT_EXT and 0 < n <= MAX_FILE_BYTES]
+
+    by_name = search.symbol_scores(index, question_terms)
 
     def score(path):
         parts = path.lower().split("/")
@@ -55,19 +64,22 @@ def pick_files(sizes, question_terms, attached, start_here):
             elif t in parts[:-1]:
                 s += 6
             elif len(t) > 3 and t in base:
-                s += 4
+                s += 10 if stem.startswith(t) else 4
         if s:
             s -= path.count("/") + (8 if any(d in LOW_PRIORITY_DIRS or d == "vendor" for d in parts[:-1]) else 0)
-        return s
+        return s + by_name.get(path, 0)
 
-    ranked = sorted((p for p in usable if score(p) > 0), key=lambda p: (-score(p), p))
+    scored = {p: score(p) for p in usable}
+    top = max(scored.values(), default=0)
+    ranked = sorted((p for p in usable if scored[p] > 0 and scored[p] >= top * 0.15), key=lambda p: (-scored[p], p))
+    related = [p for p in search.neighbours(index, ([attached] if attached else []) + ranked[:3]) if p in sizes]
     readme = [p for p in usable if "/" not in p and p.lower().startswith("readme")]
     entries = sorted((p for p in usable if posixpath.basename(p).lower() in ENTRY_NAMES
                       and not any(d in LOW_PRIORITY_DIRS or d == "vendor" for d in p.split("/")[:-1])),
                      key=lambda p: (p.count("/"), p))          # never guess from tests, fixtures or examples
     fallback = readme + [p for p in start_here if p in sizes] + entries
     first = [attached] if attached else []
-    chosen = first + ranked[:CHAT_FILES - 1] + (fallback if len(ranked) < 2 else fallback[:1])
+    chosen = first + ranked[:CHAT_FILES - 4] + [p for p in related if p in usable][:3] + (fallback if len(ranked) < 2 else fallback[:1])
     return list(dict.fromkeys(chosen))[:CHAT_FILES]
 
 
@@ -143,14 +155,38 @@ def read_excerpts(chosen, read, attached, words):
     return shown
 
 
+def trim(shown, budget):
+    """The first files and lines again, within a smaller budget."""
+    out, used = {}, 0
+    for path, rows in shown.items():
+        kept = {}
+        for n in sorted(rows):
+            used += len(rows[n]) + 6
+            if used > budget:
+                break
+            kept[n] = rows[n]
+        if kept:
+            out[path] = kept
+        if used > budget:
+            break
+    return out
+
+
 def respond(subject, message, history, shown, words, known, router):
     """Ask the model and stream only the sentences that pass the check."""
     yield {"type": "thinking", "content": "Read " + ", ".join(shown)}
     if router is None:
         yield {"type": "error", "code": "ai_unavailable", "message": "Chat is not available right now."}
         return
-    reply = router.call("chat", prompt(subject, message, history, shown), 1800, budget_s=40.0, per_call_timeout=25,
-                        stream=True)
+    def ask(files):
+        return router.call("chat", prompt(subject, message, history, files), 1800, budget_s=40.0, per_call_timeout=25,
+                           stream=True)
+
+    try:
+        reply = ask(shown)
+    except AllModelsUnavailable:            # the large models are full: try again small enough for the others
+        shown = trim(shown, CHAT_SMALL_CHARS)
+        reply = ask(shown)
     splitter, checker = Splitter(), Checker(shown, known)
     raw, pending, previous = [], "", None
 
@@ -213,7 +249,7 @@ def answer_local(files, message, history, attached, router):
             return
         words = question_words(message, history)
         order = sorted(safe, key=lambda p: p != attached)          # the attached file first
-        shown = read_excerpts(order[:CHAT_FILES], safe.get, attached, words)
+        shown = read_excerpts(order[:CHAT_LOCAL_FILES], safe.get, attached, words)
         known = known_names(safe)
         yield from respond("a project on the user's computer", message, history, shown, words, known, router)
     except Exception as e:
@@ -292,6 +328,7 @@ def without_references(text):
     if re.match(r"(?i)^[\s*_({\[]*sources?\s*\**\s*:", text):
         return ""
     text = REF_BARE.sub("", REF_BRACKET.sub("", text))
+    text = re.sub(r"(?i)\s*\*{0,2}sources?\s*:\*{0,2}[\s,;]*$", "", text)      # a label left at the end of a sentence
     text = text.replace(" \u2014 ", ", ").replace("\u2014", ", ")
     return re.sub(r"\s+([,.;:])", r"\1", text).strip()
 
@@ -417,7 +454,7 @@ def check_answer(answer, shown, known):
     return out + checker.finish(), sources(answer, shown), checker.removed
 
 
-def answer(repo, sha, message, history, attached, start_here, router):
+def answer(repo, sha, message, history, attached, start_here, router, index=None):
     """Yield chat events (keyed by `type`)."""
     try:
         yield {"type": "thinking", "content": "Reading the file list"}
@@ -433,7 +470,10 @@ def answer(repo, sha, message, history, attached, start_here, router):
             yield {"type": "error", "code": "not_found", "message": "The attached file is not in this commit."}
             return
         words = question_words(message, history)
-        shown = read_excerpts(pick_files(sizes, words, attached, start_here), lambda p: fetch(repo, sha, p), attached, words)
+        chosen = pick_files(sizes, words, attached, start_here, index)
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            texts = dict(zip(chosen, pool.map(lambda p: fetch(repo, sha, p), chosen)))
+        shown = read_excerpts(chosen, texts.get, attached, words)
         if not shown:
             yield {"type": "error", "code": "network", "message": "No file could be read. Try again."}
             return

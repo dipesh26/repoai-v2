@@ -22,7 +22,7 @@ from repoai.ai import discovery
 from repoai.ai.providers import GeminiClient, GroqClient, clean_key
 from repoai.ai.router import Router
 from repoai.ai.store import get_store
-from repoai.config import BUSY_RETRY_S, CHAT_FILES, CHAT_PER_HOUR, LOCAL_FILE_CHARS, LOCAL_SUMMARY_FILES, LOCAL_SUMMARY_PER_HOUR, VERSION
+from repoai.config import BUSY_RETRY_S, CHAT_LOCAL_FILES, CHAT_PER_HOUR, LOCAL_FILE_CHARS, LOCAL_SUMMARY_FILES, LOCAL_SUMMARY_PER_HOUR, VERSION
 
 BASE = Path(__file__).parent
 app = FastAPI(title="RepoAI v2", docs_url=None, redoc_url=None, openapi_url=None)
@@ -237,7 +237,8 @@ def analyze_repo(request: Request, body: AnalyzeBody):
 
     def events():
         # the commit is already resolved, so the pipeline is given the commit id
-        for ev in pipeline.analyze(repo, sha, extractor=get_extractor(), router=router, emit="frontend"):
+        for ev in pipeline.analyze(repo, sha, extractor=get_extractor(), router=router, emit="frontend",
+                                   on_index=lambda found: gate.save_index(store, repo, sha, found)):
             yield from frontend_stream.translate(ev)
 
     return ndjson(gate.record(events(), store, repo, sha, lock))
@@ -268,7 +269,8 @@ def chat_route(body: ChatBody, request: Request):
         return limited
     entry = gate.load(store, repo, sha) or {}
     start_here = [s.get("path") for s in entry.get("repo", {}).get("startHere", [])]
-    return ndjson(chat.answer(repo, sha, message, history, body.fileContext, start_here, make_router()))
+    return ndjson(chat.answer(repo, sha, message, history, body.fileContext, start_here, make_router(),
+                              gate.load_index(store, repo, sha)))
 
 
 def clean_history(history):
@@ -304,9 +306,9 @@ def local_chat_route(body: LocalChatBody, request: Request):
         return JSONResponse({"error": "bad_key"}, status_code=401)
     message = body.message.strip()
     bad_path = any(not f.path or len(f.path) > 300 or any(x in f.path for x in ("\n", "\r", "[[", "]]")) for f in body.files)
-    if (not message or len(message) > 4000 or not body.files or len(body.files) > CHAT_FILES or bad_path
+    if (not message or len(message) > 4000 or not body.files or len(body.files) > CHAT_LOCAL_FILES or bad_path
             or any(len(f.content) > LOCAL_FILE_CHARS for f in body.files)):
-        return JSONResponse({"error": "bad_request", "message": f"Send a question and 1 to {CHAT_FILES} text files."}, status_code=400)
+        return JSONResponse({"error": "bad_request", "message": f"Send a question and 1 to {CHAT_LOCAL_FILES} text files."}, status_code=400)
     limited = chat_limit(shared_store(), request)
     if limited:
         return limited

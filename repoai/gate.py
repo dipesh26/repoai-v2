@@ -15,7 +15,7 @@ import uuid
 from datetime import datetime, timezone
 
 from .ai.providers import clean_key
-from .config import BUSY_RETRY_S, CACHE_TTL_S, CACHE_VERSION, LIMIT_PER_HOUR, LOCK_TTL_S, USER_CHECK_TTL_S
+from .config import INDEX_MAX_CHARS, BUSY_RETRY_S, CACHE_TTL_S, CACHE_VERSION, LIMIT_PER_HOUR, LOCK_TTL_S, USER_CHECK_TTL_S
 
 LOCK_KEY = "lock:analyze"
 
@@ -121,6 +121,22 @@ def save(store, repo, sha, entry):
     entry = {**entry, "savedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
     raw = base64.b64encode(gzip.compress(json.dumps(entry, separators=(",", ":")).encode())).decode()
     _quiet(lambda: store.set(cache_key(repo, sha), raw, CACHE_TTL_S))
+
+
+def _pack(value):
+    return base64.b64encode(gzip.compress(json.dumps(value, separators=(",", ":")).encode())).decode()
+
+
+def save_index(store, repo, sha, index):
+    """The search index for chat. Too large an index is not saved: chat then searches by file name."""
+    raw = _pack(index)
+    if len(raw) <= INDEX_MAX_CHARS:
+        _quiet(lambda: store.set("idx:" + cache_key(repo, sha), raw, CACHE_TTL_S))
+
+
+def load_index(store, repo, sha):
+    raw = _quiet(lambda: store.get("idx:" + cache_key(repo, sha)))
+    return _quiet(lambda: json.loads(gzip.decompress(base64.b64decode(raw)))) if raw else None
 
 
 def replay(entry, want_ai):

@@ -76,7 +76,7 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(o[:2], ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"])
         self.assertLess(o.index("gemini-3.1-flash-lite"), o.index("gemini-3.6-flash"))    # big models only as fallback
         self.assertIn("gemini-3.6-flash", o)
-        self.assertEqual([m for _, m in chains["chat"]][0], "openai/gpt-oss-120b")
+        self.assertEqual([m for _, m in chains["chat"]][0], "gemini-3.5-flash-lite")     # most room for code
         self.assertNotIn("gemini-3.8-flash", o)
 
     def test_report_lists_the_three_groups(self):
