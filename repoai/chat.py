@@ -481,9 +481,31 @@ def check_answer(answer, shown, known):
     return out + checker.finish(), sources(answer, shown), checker.removed
 
 
+def answer_written(repo, sha, blocks, cite):
+    """Stream an answer built from saved data. No model is used."""
+    yield {"type": "thinking", "content": "Using the results of the analysis"}
+    previous = None
+    for kind, text in blocks:
+        yield from typed(("" if previous is None else "\n" if kind == previous == "bullet" else "\n\n") + text)
+        previous = kind
+    for path, where in cite:
+        line = where
+        if isinstance(where, str):              # find the line that imports the package
+            lines = (fetch(repo, sha, path) or "").split("\n")
+            line = next((i for i, row in enumerate(lines, 1) if where in row), None)
+        if line:
+            yield {"type": "citation", "path": path, "startLine": line, "endLine": line}
+    yield {"type": "check", "unverifiedNames": [], "removedSentences": 0}
+    yield {"type": "done", "model": "", "tokens": 0}
+
+
 def answer(repo, sha, message, history, attached, start_here, router, index=None, entry=None):
     """Yield chat events (keyed by `type`)."""
     try:
+        ready = None if attached else facts.written(facts.intent(message), entry)
+        if ready:
+            yield from answer_written(repo, sha, *ready)
+            return
         yield {"type": "thinking", "content": "Reading the file list"}
         try:
             entries, _, _ = github.fetch_tree(repo, sha)

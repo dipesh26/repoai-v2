@@ -19,13 +19,30 @@ class Facts(unittest.TestCase):
         labels = ["Explain architecture", "Find issues & tech debt", "Show key dependencies", "Suggest code improvements"]
         self.assertEqual([facts.intent(x) for x in labels], ["architecture", "issues", "dependencies", "improve"])
         self.assertIsNone(facts.intent("What does the function that loads packages from the server do here?"))
-        text = {k: facts.build(k, ENTRY)[0] for k in ("architecture", "issues", "dependencies", "improve")}
+        text = {k: facts.build(k, ENTRY)[0] for k in ("architecture", "improve")}
         self.assertIn("src/a.py imports src/b.py", text["architecture"])
-        self.assertIn("1 circular import", text["issues"])
-        self.assertIn("were not checked", text["issues"])
-        self.assertIn("flask: imported 3 times", text["dependencies"])
         self.assertIn("`src/a.py` only", text["improve"])
         self.assertEqual(facts.build("issues", {}), ("", []))
+        self.assertIsNone(facts.written("issues", {}))
+
+    def test_list_questions_are_written_from_data_with_no_model(self):
+        repo = dict(ENTRY["repo"], techDebtChecks=["Circular imports", "Missing lockfile", "Missing automated tests"])
+        repo["techDebtItems"] = [dict(repo["techDebtItems"][0], id="td-circular")]
+        entry = {"repo": repo}
+
+        def ask(question):
+            with mock.patch.object(chat, "fetch", return_value="import os\nfrom flask import Flask\n"):
+                events = list(chat.answer("o/r", "s" * 40, question, [], None, [], None, None, entry))
+            return "".join(e["content"] for e in events if e["type"] == "token"), events
+
+        text, events = ask("Find issues & tech debt")
+        self.assertIn("I found 1 thing", text)
+        self.assertIn("**1 circular import.**", text)
+        self.assertIn("Also checked, with nothing found: missing lockfile, missing automated tests.", text)
+        self.assertEqual(events[-1]["type"], "done")
+        text, events = ask("Show key dependencies")
+        self.assertIn("`flask`, imported 3 times, for example in `src/b.py`.", text)
+        self.assertIn({"type": "citation", "path": "src/b.py", "startLine": 2, "endLine": 2}, events)
 
     def test_chip_answer_uses_the_facts_and_gets_sources(self):
         class Router:
@@ -40,8 +57,8 @@ class Facts(unittest.TestCase):
         tree = [{"path": p, "size": 40, "mode": "100644", "type": "blob"} for p in ("src/a.py", "src/b.py", "README.md")]
         with mock.patch.object(chat.github, "fetch_tree", return_value=(tree, False, 0)), \
                 mock.patch.object(chat, "fetch", side_effect=lambda r, s, p: "from flask import Flask\n"):
-            events = list(chat.answer("o/r", "s" * 40, "Show key dependencies", [], None, [], router, None, ENTRY))
+            events = list(chat.answer("o/r", "s" * 40, "Explain architecture", [], None, [], router, None, ENTRY))
         self.assertIn("PROJECT FACTS", router.prompt)
-        self.assertIn("flask==3", router.prompt)
+        self.assertIn("src/a.py imports src/b.py", router.prompt)
         self.assertIn("It uses `flask`", "".join(e["content"] for e in events if e["type"] == "token"))
-        self.assertEqual(next(e for e in events if e["type"] == "citation")["path"], "src/b.py")
+        self.assertEqual(next(e for e in events if e["type"] == "citation")["path"], "src/a.py")

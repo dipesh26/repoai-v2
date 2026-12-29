@@ -12,7 +12,9 @@ INTENTS = [("improve", r"\b(improve|improvements?|refactor|better code)\b"),
            ("issues", r"\b(tech(nical)? debt|issues?|problems?|code smells?)\b"),
            ("dependencies", r"\b(dependenc\w+|libraries|library|packages?)\b"),
            ("architecture", r"\b(architecture|overview|structured?|organi[sz]ed)\b")]
-MANIFESTS = ("package.json", "go.mod", "requirements.txt", "pyproject.toml", "pom.xml")
+CHECK_IDS = {"Circular imports": "td-circular", "Broken relative imports": "td-broken-imports",
+             "Missing lockfile": "td-lockfile", "Oversized source files": "td-oversized",
+             "Missing automated tests": "td-no-tests", "TypeScript strict mode": "td-strict"}
 MAX_CHARS = 6000
 
 
@@ -35,7 +37,6 @@ def build(kind, entry, attached=None):
         return "", []
     out, focus = [], []
     findings = repo.get("techDebtItems") or []
-    packages = repo.get("mainPackages") or []
     start = [s["path"] for s in repo.get("startHere") or []]
     if kind == "architecture":
         for s in (entry.get("insights") or {}).get("summary") or []:
@@ -46,24 +47,6 @@ def build(kind, entry, attached=None):
         out.append("Import links between key files (from the Code Map):\n"
                    + "\n".join(f"- {x['source']} imports {x['target']}" for x in links[:25]))
         focus = [p for p in start if _main_code(p)]
-    elif kind == "dependencies":
-        for p in packages:
-            out.append(f"- {p['name']}: imported {p['importCount']} times, for example in {', '.join(p['usedIn'][:3])}")
-            focus += p["usedIn"][:1]
-        for path, text in (repo.get("rawFiles") or {}).items():
-            if path in MANIFESTS:
-                out.append(f"{path}:\n{text[:1500]}")
-    elif kind == "issues":
-        out.append("Only these checks were run: " + ", ".join(repo.get("techDebtChecks") or [])
-                   + ". Secrets, TODO comments and unused dependencies were not checked.")
-        if not findings:
-            out.append("These checks found nothing.")
-        for item in findings:
-            out.append(f"- {item.get('severity')}: {item.get('title')}. {item.get('description', '')}")
-            for f in (item.get("affectedFiles") or [])[:4]:
-                out.append(f"    {f.get('path')}" + (f" line {f['line']}" if f.get("line") else "")
-                           + (f": {f['detail']}" if f.get("detail") else ""))
-                focus.append(f.get("path"))
     elif kind == "improve":
         target = attached or next((p for p in start if _main_code(p)), None)
         if not target:
@@ -74,3 +57,39 @@ def build(kind, entry, attached=None):
                 if any(f.get("path") == target for f in i.get("affectedFiles") or [])]
         focus = [target]
     return "\n".join(out)[:MAX_CHARS], list(dict.fromkeys(p for p in focus if p))[:5]
+
+
+def written(kind, entry):
+    """The two list questions, written straight from the app's own data, so nothing can be invented.
+
+    Returns (paragraphs and bullets, places to cite as (path, line or text to find)), or None.
+    """
+    repo = (entry or {}).get("repo") or {}
+    out, cite = [], []
+    if kind == "issues" and repo.get("techDebtChecks"):
+        items = repo.get("techDebtItems") or []
+        out.append(("text", f"I found {len(items)} thing{'s' if len(items) != 1 else ''} worth a look in this repository."
+                            if items else "The checks that ran found no problems."))
+        for item in items:
+            examples = []
+            for f in (item.get("affectedFiles") or [])[:3]:
+                examples.append(f"`{f['path']}`" + (f" (line {f['line']})" if f.get("line") else ""))
+                if f.get("line"):
+                    cite.append((f["path"], f["line"]))
+            out.append(("bullet", f"- **{item['title']}.** {item.get('description', '')}"
+                                  + (f" For example: {', '.join(examples)}." if examples else "")))
+        found = {item.get("id") for item in items}
+        clean = [c.lower() for c in repo["techDebtChecks"] if CHECK_IDS.get(c) not in found]
+        if clean:
+            out.append(("text", f"Also checked, with nothing found: {', '.join(clean)}."))
+        out.append(("text", "Secrets, TODO comments and unused dependencies are not checked yet."))
+    elif kind == "dependencies" and repo.get("mainPackages"):
+        out.append(("text", "These are the main external packages the code imports:"))
+        for p in repo["mainPackages"]:
+            used = ", ".join(f"`{u}`" for u in p["usedIn"][:2])
+            out.append(("bullet", f"- `{p['name']}`, imported {p['importCount']:,} time{'s' if p['importCount'] != 1 else ''}"
+                                  + (f", for example in {used}" if used else "") + "."))
+            if p["usedIn"]:
+                cite.append((p["usedIn"][0], p["name"]))
+        out.append(("text", "The Summary and Setup tabs show the full list."))
+    return (out, cite[:4]) if out else None
