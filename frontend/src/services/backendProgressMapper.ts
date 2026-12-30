@@ -24,7 +24,7 @@ export type BackendStreamMessage =
   | { event: "cached"; savedAt: string; t?: number }
   | { event: "repo"; repo: unknown; t?: number }
   | { event: "insights"; insights: unknown; t?: number }
-  | { event: "insights_error"; message?: string; t?: number }
+  | { event: "insights_error"; code?: string; message?: string; t?: number }
   | { event: "done"; partial?: boolean; timings?: Record<string, number>; t?: number }
   | { event: "error"; code?: string; message?: string; t?: number };
 
@@ -55,6 +55,14 @@ export function mapBackendRateLimitError(body: BackendRateLimitBody): ProgressEv
 
 export function mapBackendStreamError(code?: string, message?: string): ProgressError {
   switch (code) {
+    case "bad_user_key":
+      return {
+        title: "Invalid API key",
+        reason: message || "Your API key was rejected.",
+        whatToDo: "",
+        code: "bad_user_key",
+        rawMessage: message || "bad_user_key",
+      };
     case "not_found":
       return {
         title: "Repository not found",

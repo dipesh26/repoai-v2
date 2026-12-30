@@ -1,6 +1,7 @@
 import { toast } from "sonner";
 import { getValidSupabaseToken } from "@/hooks/useAuth";
 import type { WorkspaceSession } from "@/hooks/useWorkspaceStore";
+import { migrateSessions, sortSessions } from "@/lib/sessionOrder";
 
 const RAW_SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim();
 const SUPABASE_URL = (() => {
@@ -146,7 +147,7 @@ export async function fetchRemoteSessions(): Promise<RemoteSessionsResult | null
       }
     }
 
-    return { sessions: sessions.slice(0, 15), deletedIds };
+    return { sessions: sortSessions(migrateSessions(sessions)).slice(0, 15), deletedIds };
   } catch (err) {
     console.warn("[RepoAI Sync] fetchRemoteSessions network error:", err);
     return null;
@@ -162,7 +163,7 @@ export async function upsertRemoteSessions(sessions: WorkspaceSession[]): Promis
     user_id: ctx.userId,
     session_id: s.id,
     data: trimSessionForStorage(s),
-    updated_at: now,
+    updated_at: s.updatedAt || now,
   }));
 
   try {

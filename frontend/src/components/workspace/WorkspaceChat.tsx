@@ -32,6 +32,7 @@ interface WorkspaceChatProps {
   onUpdateMessage: (msgId: string, updater: (msg: ChatMessage) => ChatMessage) => void;
   onUpdateRepo?: (repo: AnalyzedRepo) => void;
   onOpenCitation?: (path: string, startLine: number, endLine?: number) => void;
+  onOpenSettings?: () => void;
   externalPrompt?: { file?: string; message: string; autoSend: boolean } | null;
   onClearExternalPrompt?: () => void;
 }
@@ -80,6 +81,7 @@ export const WorkspaceChat = ({
   onUpdateMessage,
   onUpdateRepo,
   onOpenCitation,
+  onOpenSettings,
   externalPrompt,
   onClearExternalPrompt,
 }: WorkspaceChatProps) => {
@@ -259,9 +261,21 @@ export const WorkspaceChat = ({
     } catch (err) {
       if (!controller.signal.aborted) {
         const errMsg = err instanceof Error ? err.message : "Failed to generate response.";
-        toast.error(errMsg);
+        const errCode = err instanceof ChatStreamError ? err.code : undefined;
+        toast.error(
+          errMsg,
+          errCode === "bad_user_key" && onOpenSettings
+            ? {
+                action: {
+                  label: "Open Settings",
+                  onClick: onOpenSettings,
+                },
+              }
+            : undefined
+        );
         onUpdateMessage(assistantId, (m) => ({
           ...m,
+          errorCode: errCode,
           content: accumulatedContent
             ? `${accumulatedContent}\n\n> **Error:** ${errMsg}`
             : `**Error:** ${errMsg}`,
@@ -422,7 +436,7 @@ export const WorkspaceChat = ({
                             {msg.progressSteps.map((step, sIdx) => {
                               const stepSec =
                                 typeof step.startedAt === "number" &&
-                                typeof step.endedAt === "number"
+                                  typeof step.endedAt === "number"
                                   ? `${((step.endedAt - step.startedAt) / 1000).toFixed(1)} s`
                                   : null;
                               return (
@@ -435,8 +449,8 @@ export const WorkspaceChat = ({
                                     {step.status === "skipped"
                                       ? ` (skipped: ${step.detail || "not applicable"})`
                                       : step.detail
-                                      ? ` - ${step.detail}`
-                                      : ""}
+                                        ? ` - ${step.detail}`
+                                        : ""}
                                   </span>
                                   {stepSec && (
                                     <span className="shrink-0 text-[10px] text-zinc-400 tabular-nums">
@@ -514,6 +528,18 @@ export const WorkspaceChat = ({
                       <div className="flex items-center gap-2 text-xs text-zinc-400 py-1">
                         <Sparkles size={13} className="animate-pulse text-blue-500" />
                         <span>Thinking...</span>
+                      </div>
+                    )}
+
+                    {msg.errorCode === "bad_user_key" && onOpenSettings && (
+                      <div className="mt-2.5">
+                        <button
+                          type="button"
+                          onClick={onOpenSettings}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-blue-600 hover:bg-blue-500 text-white transition-colors"
+                        >
+                          Open Settings
+                        </button>
                       </div>
                     )}
 

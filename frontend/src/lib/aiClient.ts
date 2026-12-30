@@ -1,5 +1,4 @@
 import { AnalyzedRepo } from "./repoAnalyzer";
-import { USE_BACKEND_AI_PROXY } from "@/config";
 import { getValidSupabaseToken } from "@/hooks/useAuth";
 import type { ChatCitation } from "@/hooks/useWorkspaceStore";
 
@@ -125,7 +124,7 @@ export function isOwnKeyModeActive(): boolean {
 }
 
 export function getAnalyzeRequestOptions(): { ai: boolean } {
-  return { ai: !isOwnKeyModeActive() };
+  return { ai: true };
 }
 
 export function getApiBaseUrl(): string | undefined {
@@ -592,6 +591,7 @@ async function* streamBackendChat(
 
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
+    ...getBackendOwnKeyHeaders(),
   };
 
   if (import.meta.env.DEV) {
@@ -645,10 +645,17 @@ async function* streamBackendChat(
       });
     }
 
+    if (code === "bad_user_key") {
+      throw new ChatStreamError(rawMsg || "Your API key was rejected.", {
+        code: "bad_user_key",
+        httpStatus: res.status,
+      });
+    }
+
     if (res.status === 401 || code === "bad_key") {
       throw new ChatStreamError(rawMsg || "Access denied. Check your backend access key.", {
         code: "bad_key",
-        httpStatus: 401,
+        httpStatus: res.status === 401 ? 401 : res.status,
       });
     }
 
@@ -925,182 +932,9 @@ function buildDeterministicSummary(repo: AnalyzedRepo): RepoSummaryInsights {
 
 export async function generateRepoSummaryInsights(
   repo: AnalyzedRepo,
-  signal?: AbortSignal
+  _signal?: AbortSignal
 ): Promise<RepoSummaryInsights> {
-  const settings = getAISettings();
-  const fileSet = new Set(repo.files.map((f) => f.path));
-
-  if (settings.provider === "repoai" || !settings.apiKey.trim()) {
-    return buildDeterministicSummary(repo);
-  }
-
-  const folderNames = repo.topFolders.map((f) => `${f.name} (${f.fileCount} files)`).join(", ");
-  const topFiles = repo.startHere.map((s) => s.path).join(", ");
-  const depsList = repo.dependencies.slice(0, 15).map((d) => d.name).join(", ");
-  const readmeSnippet = repo.hasReadme ? (repo.artifacts.readme || "").slice(0, 3000) : "NO_README";
-
-  const prompt = `Analyze repository "${repo.fullName}" strictly from the facts below.
-Return ONLY valid JSON with this exact shape:
-{
-  "claims": [
-    { "text": "Plain sentence.", "evidence": "exact/file/path" }
-  ],
-  "folderDescriptions": {
-    "folderName": "Short plain description of what is inside"
-  }
-}
-Rules:
-- claims: 5 to 7 detailed, informative plain sentences giving a thorough overview of the entire repository: what the project does, who uses it, core features, how the architecture and directories are organized, build tooling and dependencies, and where execution starts.
-- If README is NO_README, start the first claim with "No README found." and describe only from manifests and files.
-- Never include apologies, guesses, model instructions, emojis, or em dashes.
-- Every claim.evidence MUST be an exact file path from the provided file list.
-- folderDescriptions: concise one-line description for each top-level folder based only on its name and files.
-
-Description: ${repo.description || "None"}
-Main language: ${repo.mainLanguage}
-Top-level folders: ${folderNames}
-Key files: ${topFiles}
-Dependencies: ${depsList || "None"}
-Available file paths sample: ${repo.files.slice(0, 40).map((f) => f.path).join(", ")}
-README excerpt:
-${readmeSnippet}`;
-
-  let rawJsonText = "";
-  const model = settings.model.trim() || PROVIDER_DEFAULT_MODELS[settings.provider];
-
-  if (USE_BACKEND_AI_PROXY) {
-    const apiBase = getApiBaseUrl();
-    if (!apiBase) {
-      throw new Error("Cannot reach the provider. Check your connection.");
-    }
-    let res: Response;
-    try {
-      res = await fetch(`${apiBase}/api/summary`, {
-        method: "POST",
-        signal,
-        headers: {
-          "Content-Type": "application/json",
-          ...getBackendOwnKeyHeaders(settings),
-        },
-        body: JSON.stringify({ repoId: repo.id, prompt }),
-      });
-    } catch (err) {
-      if (signal?.aborted || (err instanceof DOMException && err.name === "AbortError")) {
-        throw err;
-      }
-      throw new Error("Cannot reach the provider. Check your connection.");
-    }
-    if (!res.ok) {
-      const errBody = await res.json().catch(() => null);
-      const reason = errBody?.error?.message || errBody?.message || res.statusText || "Request failed";
-      throw new Error(formatProviderError(res.status, reason, settings.apiKey));
-    }
-    const data = await res.json();
-    rawJsonText = typeof data?.content === "string" ? data.content : JSON.stringify(data);
-  } else if (settings.provider === "openai" || settings.provider === "groq") {
-    const endpoint =
-      settings.provider === "groq"
-        ? "https://api.groq.com/openai/v1/chat/completions"
-        : "https://api.openai.com/v1/chat/completions";
-
-    let res: Response;
-    try {
-      res = await fetch(endpoint, {
-        method: "POST",
-        signal,
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${settings.apiKey}`,
-        },
-        body: JSON.stringify({
-          model,
-          temperature: 0.2,
-          messages: [{ role: "user", content: prompt }],
-        }),
-      });
-    } catch (err) {
-      if (signal?.aborted || (err instanceof DOMException && err.name === "AbortError")) {
-        throw err;
-      }
-      throw new Error("Cannot reach the provider. Check your connection.");
-    }
-
-    if (!res.ok) {
-      const errBody = await res.json().catch(() => null);
-      const reason = errBody?.error?.message || errBody?.message || res.statusText || "Request failed";
-      throw new Error(formatProviderError(res.status, reason, settings.apiKey));
-    }
-
-    const data = await res.json();
-    rawJsonText = data.choices?.[0]?.message?.content || "";
-  } else if (settings.provider === "gemini") {
-    let res: Response;
-    try {
-      res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-          model
-        )}:generateContent`,
-        {
-          method: "POST",
-          signal,
-          headers: {
-            "Content-Type": "application/json",
-            "x-goog-api-key": settings.apiKey,
-          },
-          body: JSON.stringify({
-            contents: [{ parts: [{ text: prompt }] }],
-          }),
-        }
-      );
-    } catch (err) {
-      if (signal?.aborted || (err instanceof DOMException && err.name === "AbortError")) {
-        throw err;
-      }
-      throw new Error("Cannot reach the provider. Check your connection.");
-    }
-
-    if (!res.ok) {
-      const errBody = await res.json().catch(() => null);
-      const reason = errBody?.error?.message || errBody?.message || res.statusText || "Request failed";
-      throw new Error(formatProviderError(res.status, reason, settings.apiKey));
-    }
-
-    const data = await res.json();
-    rawJsonText = data.candidates?.[0]?.content?.parts?.[0]?.text || "";
-  }
-
-  const jsonMatch = rawJsonText.match(/\{[\s\S]*\}/);
-  if (jsonMatch) {
-    const parsed = JSON.parse(jsonMatch[0]) as {
-      claims?: VerifiedClaim[];
-      folderDescriptions?: Record<string, string>;
-    };
-
-    const verifiedClaims = (parsed.claims || [])
-      .filter(
-        (c) =>
-          c &&
-          typeof c.text === "string" &&
-          c.text.trim().length > 0 &&
-          typeof c.evidence === "string" &&
-          fileSet.has(c.evidence.trim())
-      )
-      .map((c) => ({
-        text: c.text.replace(/\u2014/g, ", ").trim(),
-        evidence: c.evidence.trim(),
-      }))
-      .slice(0, 7);
-
-    if (verifiedClaims.length > 0) {
-      return {
-        claims: verifiedClaims,
-        folderDescriptions: parsed.folderDescriptions || {},
-        modelLabel: model,
-      };
-    }
-  }
-
-  throw new Error("Provider returned an unparseable or unverified summary response.");
+  return buildDeterministicSummary(repo);
 }
 
 const LOCAL_SUMMARY_MAX_FILES = 12;
@@ -1231,10 +1065,12 @@ export function selectLocalFilesForSummary(repo: AnalyzedRepo): {
 
 export class LocalSummaryError extends Error {
   status?: number;
-  constructor(message: string, status?: number) {
+  code?: string;
+  constructor(message: string, status?: number, code?: string) {
     super(message);
     this.name = "LocalSummaryError";
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -1254,6 +1090,7 @@ export async function generateLocalFolderSummary(
 
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
+    ...getBackendOwnKeyHeaders(),
   };
 
   if (import.meta.env.DEV) {
@@ -1287,22 +1124,33 @@ export async function generateLocalFolderSummary(
 
   if (!res.ok) {
     const body = await res.json().catch(() => null);
+    const serverCode = typeof body?.error === "string" ? body.error : undefined;
     const serverMessage = typeof body?.message === "string" ? body.message.trim() : "";
+    if (serverCode === "bad_user_key") {
+      throw new LocalSummaryError(
+        serverMessage || "Your API key was rejected.",
+        res.status,
+        "bad_user_key"
+      );
+    }
     if (res.status === 429) {
       throw new LocalSummaryError(
         serverMessage || "Too many summary requests. Try again shortly.",
-        429
+        429,
+        serverCode
       );
     }
     if (res.status === 503) {
       throw new LocalSummaryError(
         serverMessage || "Summary is temporarily unavailable. Try again shortly.",
-        503
+        503,
+        serverCode
       );
     }
     throw new LocalSummaryError(
       serverMessage || `Summary request failed (${res.status}).`,
-      res.status
+      res.status,
+      serverCode
     );
   }
 

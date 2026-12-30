@@ -17,7 +17,7 @@ import { useTheme } from "@/hooks/useTheme";
 import { useAuth } from "@/hooks/useAuth";
 import { useWorkspaceStore, ArtifactTabId } from "@/hooks/useWorkspaceStore";
 import { analyzeGitHubRepo, analyzeLocalFiles, AnalysisStageError } from "@/lib/repoAnalyzer";
-import { generateLocalFolderSummary } from "@/lib/aiClient";
+import { generateLocalFolderSummary, LocalSummaryError } from "@/lib/aiClient";
 import type { ProgressEvent } from "@/services/types";
 import { toast } from "sonner";
 
@@ -175,12 +175,14 @@ const Index = () => {
       clearSummaryWaitTimer();
       clearLoadingDelayTimer();
       setIsCompleting(true);
-      openedSessionId = openRepoSession(readyRepo, targetTab);
-      setViewMode("workspace");
+      const createdId = openRepoSession(readyRepo, targetTab);
       setIsLoading(false);
       setIsCompleting(false);
       setCurrentProgressStep(null);
       setLoadingStartedAt(null);
+      if (!createdId) return;
+      openedSessionId = createdId;
+      setViewMode("workspace");
       toast.success(`Indexed ${readyRepo.fullName} (${readyRepo.totalFiles} files)`);
     };
 
@@ -224,15 +226,22 @@ const Index = () => {
                 ...prev,
                 insights: nextInsights,
                 insightsError: undefined,
+                insightsErrorCode: undefined,
               }));
               return localRepo;
             }
-            return { ...localRepo, insights: nextInsights, insightsError: undefined };
+            return {
+              ...localRepo,
+              insights: nextInsights,
+              insightsError: undefined,
+              insightsErrorCode: undefined,
+            };
           })
           .catch((err) => {
             if (controller.signal.aborted || (err instanceof DOMException && err.name === "AbortError")) {
               throw err;
             }
+            const code = err instanceof LocalSummaryError ? err.code : undefined;
             const message =
               err instanceof Error && err.message
                 ? err.message
@@ -241,10 +250,11 @@ const Index = () => {
               updateSessionRepo(openedSessionId, (prev) => ({
                 ...prev,
                 insightsError: message,
+                insightsErrorCode: code,
               }));
               return localRepo;
             }
-            return { ...localRepo, insightsError: message };
+            return { ...localRepo, insightsError: message, insightsErrorCode: code };
           });
 
         const timedOutRepo = await new Promise<AnalyzedRepo | null>((resolve, reject) => {
@@ -299,21 +309,32 @@ const Index = () => {
                 ...prev,
                 insights,
                 insightsError: undefined,
+                insightsErrorCode: undefined,
               }));
             } else if (pendingRepo) {
-              pendingRepo = { ...pendingRepo, insights, insightsError: undefined };
+              pendingRepo = {
+                ...pendingRepo,
+                insights,
+                insightsError: undefined,
+                insightsErrorCode: undefined,
+              };
               openWorkspaceWithRepo(pendingRepo);
             }
           },
-          onInsightsError: (message) => {
+          onInsightsError: (message, code) => {
             if (controller.signal.aborted) return;
             if (openedSessionId) {
               updateSessionRepo(openedSessionId, (prev) => ({
                 ...prev,
                 insightsError: message,
+                insightsErrorCode: code,
               }));
             } else if (pendingRepo) {
-              pendingRepo = { ...pendingRepo, insightsError: message };
+              pendingRepo = {
+                ...pendingRepo,
+                insightsError: message,
+                insightsErrorCode: code,
+              };
               openWorkspaceWithRepo(pendingRepo);
             }
           },
@@ -581,6 +602,7 @@ const Index = () => {
         onCancel={handleCancelAnalyze}
         onRetry={handleRetryAnalyze}
         onCloseError={handleCloseErrorModal}
+        onOpenSettings={() => setSettingsOpen(true)}
       />
 
       <CommandPalette

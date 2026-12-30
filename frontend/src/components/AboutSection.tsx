@@ -18,7 +18,7 @@ const pillars = [
     icon: ShieldCheck,
     title: "Privacy-First & BYOK Ready",
     description:
-      "Local folders are parsed in your browser, with selected non-secret files sent to the RepoAI server (and Groq or Google) for summaries and chat. Optional OpenAI or Gemini keys stay strictly in localStorage.",
+      "Local folders are parsed in your browser, with selected non-secret files sent to the RepoAI server (and Groq or Google) for summaries and chat. Optional API keys are sent to the RepoAI server with each request and used only for that request—never stored there.",
   },
   {
     icon: Network,

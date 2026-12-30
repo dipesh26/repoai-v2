@@ -33,10 +33,8 @@ import {
 import { AnalyzedRepo, fetchGitHubFileContent } from "@/lib/repoAnalyzer";
 import {
   AI_SETTINGS_EVENT,
-  clearAIKey,
   generateLocalFolderSummary,
   generateRepoSummaryInsights,
-  isOwnKeyModeActive,
   LocalSummaryError,
   RepoSummaryInsights,
 } from "@/lib/aiClient";
@@ -51,6 +49,7 @@ interface ArtifactPaneProps {
   onTabChange: (tab: ArtifactTabId) => void;
   onClose?: () => void;
   onUpdateRepo?: (updated: AnalyzedRepo) => void;
+  onOpenSettings?: () => void;
   onNodeAction: (nodeId: string, action: "explain" | "fix" | "chat") => void;
   onToggleTechDebt: (debtId: string) => void;
   onAskAboutFile: (filePath: string) => void;
@@ -99,6 +98,7 @@ export const ArtifactPane = ({
   onTabChange,
   onClose,
   onUpdateRepo,
+  onOpenSettings,
   onNodeAction,
   onToggleTechDebt,
   onAskAboutFile,
@@ -123,10 +123,12 @@ export const ArtifactPane = ({
   const [insights, setInsights] = useState<RepoSummaryInsights | null>(null);
   const [loadingInsights, setLoadingInsights] = useState(false);
   const [insightsError, setInsightsError] = useState<string | null>(null);
+  const [insightsErrorCode, setInsightsErrorCode] = useState<string | null>(null);
   const [loadingLocalSummary, setLoadingLocalSummary] = useState(false);
   const [localSummaryError, setLocalSummaryError] = useState<{
     message: string;
     status?: number;
+    code?: string;
   } | null>(null);
   const [settingsVersion, setSettingsVersion] = useState(0);
   const [selectedPackage, setSelectedPackage] = useState<string | null>(null);
@@ -191,6 +193,7 @@ export const ArtifactPane = ({
     if (repo.insights) {
       setInsights(repo.insights);
       setInsightsError(null);
+      setInsightsErrorCode(null);
       setLoadingInsights(false);
       return () => controller.abort();
     }
@@ -198,13 +201,15 @@ export const ArtifactPane = ({
     if (repo.insightsError) {
       setInsights(null);
       setInsightsError(repo.insightsError);
+      setInsightsErrorCode(repo.insightsErrorCode || null);
       setLoadingInsights(false);
       return () => controller.abort();
     }
 
-    if (repo.source === "github" && !isOwnKeyModeActive()) {
+    if (repo.source === "github") {
       setInsights(null);
       setInsightsError(null);
+      setInsightsErrorCode(null);
       setLoadingInsights(true);
       return () => controller.abort();
     }
@@ -215,12 +220,14 @@ export const ArtifactPane = ({
     ) {
       setInsights(null);
       setInsightsError(null);
+      setInsightsErrorCode(null);
       setLoadingInsights(true);
       return () => controller.abort();
     }
 
     setInsights(null);
     setInsightsError(null);
+    setInsightsErrorCode(null);
     setLoadingInsights(true);
 
     generateRepoSummaryInsights(repo, controller.signal)
@@ -274,21 +281,27 @@ export const ArtifactPane = ({
         ...(!repo.hasReadme && result.readme ? { generatedReadme: result.readme } : {}),
       };
       setInsights(nextInsights);
+      setInsightsError(null);
+      setInsightsErrorCode(null);
       onUpdateRepo?.({
         ...repo,
         insights: nextInsights,
         insightsError: undefined,
+        insightsErrorCode: undefined,
       });
     } catch (err) {
       const status = err instanceof LocalSummaryError ? err.status : undefined;
+      const code = err instanceof LocalSummaryError ? err.code : undefined;
       const message =
         err instanceof Error && err.message
           ? err.message
           : "Summary could not be generated. Try again shortly.";
-      setLocalSummaryError({ message, status });
+      setLocalSummaryError({ message, status, code });
+      setInsightsErrorCode(code || null);
       onUpdateRepo?.({
         ...repo,
         insightsError: message,
+        insightsErrorCode: code,
       });
     } finally {
       setLoadingLocalSummary(false);
@@ -738,16 +751,16 @@ export const ArtifactPane = ({
             repo.source === "github"
               ? repo.techDebtChecks || []
               : repo.techDebtChecks || [
-                  "Secret-looking strings",
-                  "Broken relative imports",
-                  "Circular imports",
-                  "Unused dependencies",
-                  "Missing lockfile",
-                  "Oversized source files (>100 KB)",
-                  "TODO / FIXME & debug leftovers",
-                  "Missing automated tests",
-                  "tsconfig.json strict flag",
-                ];
+                "Secret-looking strings",
+                "Broken relative imports",
+                "Circular imports",
+                "Unused dependencies",
+                "Missing lockfile",
+                "Oversized source files (>100 KB)",
+                "TODO / FIXME & debug leftovers",
+                "Missing automated tests",
+                "tsconfig.json strict flag",
+              ];
 
           return (
             <div className="h-full overflow-y-auto overscroll-contain p-4 md:p-6">
@@ -1095,29 +1108,39 @@ export const ArtifactPane = ({
                   <p className="text-xs text-zinc-600 dark:text-zinc-300 break-words">
                     {localSummaryError?.message || insightsError}
                   </p>
-                  <button
-                    type="button"
-                    onClick={() => void runLocalSummary()}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium bg-blue-600 hover:bg-blue-500 text-white transition-colors"
-                  >
-                    Retry
-                  </button>
+                  {(localSummaryError?.code === "bad_user_key" || insightsErrorCode === "bad_user_key") &&
+                  onOpenSettings ? (
+                    <button
+                      type="button"
+                      onClick={onOpenSettings}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium bg-blue-600 hover:bg-blue-500 text-white transition-colors"
+                    >
+                      Open Settings
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void runLocalSummary()}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium bg-blue-600 hover:bg-blue-500 text-white transition-colors"
+                    >
+                      Retry
+                    </button>
+                  )}
                 </div>
               ) : insightsError ? (
                 <div className="space-y-2">
                   <p className="text-xs text-zinc-500 dark:text-zinc-400 break-words">
-                    AI overview unavailable
+                    {insightsErrorCode === "bad_user_key"
+                      ? insightsError
+                      : insightsError || "AI overview unavailable"}
                   </p>
-                  {isOwnKeyModeActive() && (
+                  {insightsErrorCode === "bad_user_key" && onOpenSettings && (
                     <button
                       type="button"
-                      onClick={() => {
-                        clearAIKey();
-                        toast.success("Switched to RepoAI AI");
-                      }}
+                      onClick={onOpenSettings}
                       className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium bg-blue-600 hover:bg-blue-500 text-white transition-colors"
                     >
-                      Switch to RepoAI AI
+                      Open Settings
                     </button>
                   )}
                 </div>

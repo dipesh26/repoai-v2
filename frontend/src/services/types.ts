@@ -4,6 +4,7 @@ export interface ProgressError {
   title?: string;
   reason: string;
   whatToDo: string;
+  code?: string;
   httpStatus?: number;
   rawMessage?: string;
   resetAtMs?: number;

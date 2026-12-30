@@ -23,6 +23,7 @@ interface LoadingModalProps {
   onCancel?: () => void;
   onRetry?: () => void;
   onCloseError?: () => void;
+  onOpenSettings?: () => void;
 }
 
 function formatTargetName(raw?: string): string {
@@ -59,6 +60,7 @@ export const LoadingModal = ({
   onCancel,
   onRetry,
   onCloseError,
+  onOpenSettings,
 }: LoadingModalProps) => {
   const prefersReducedMotion = useReducedMotion();
   const cancelBtnRef = useRef<HTMLButtonElement>(null);
@@ -333,18 +335,28 @@ export const LoadingModal = ({
                         Close
                       </button>
                     )}
-                    {onRetry && (
+                    {currentStep?.error?.code === "bad_user_key" && onOpenSettings ? (
                       <button
                         type="button"
-                        onClick={onRetry}
-                        className="min-h-[44px] min-w-[44px] px-4 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/60 transition-all tabular-nums"
+                        onClick={onOpenSettings}
+                        className="min-h-[44px] min-w-[44px] px-4 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/60 transition-all"
                       >
-                        {countdownActive
-                          ? `Retry (${formatCountdown(countdownSec!)})`
-                          : countdownEnded
-                          ? "Retry now"
-                          : "Retry"}
+                        Open Settings
                       </button>
+                    ) : (
+                      onRetry && (
+                        <button
+                          type="button"
+                          onClick={onRetry}
+                          className="min-h-[44px] min-w-[44px] px-4 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/60 transition-all tabular-nums"
+                        >
+                          {countdownActive
+                            ? `Retry (${formatCountdown(countdownSec!)})`
+                            : countdownEnded
+                            ? "Retry now"
+                            : "Retry"}
+                        </button>
+                      )
                     )}
                   </div>
                 </motion.div>

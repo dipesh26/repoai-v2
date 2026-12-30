@@ -1,29 +1,27 @@
 import { useState, useEffect } from "react";
 import {
-  PanelLeftClose,
   PanelLeftOpen,
-  PanelRightClose,
   PanelRightOpen,
-  Plus,
   GitBranch,
   Star,
   Settings,
   Command as CommandIcon,
-  Pin,
-  Trash2,
   ArrowLeft,
   Sparkles,
-  Search,
   MessageSquare,
   Layers,
-  X,
-  ChevronDown,
-  ChevronRight,
-  MoreHorizontal,
+  FileText,
+  Network,
+  BookOpen,
+  Terminal,
+  Bug,
+  FolderTree,
 } from "lucide-react";
 import { ResizablePanelGroup, ResizablePanel, ResizableHandle } from "@/components/ui/resizable";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { AnalyzedRepo } from "@/lib/repoAnalyzer";
 import { ArtifactTabId, ChatMessage, WorkspaceSession } from "@/hooks/useWorkspaceStore";
+import { WorkspaceSidebar } from "./WorkspaceSidebar";
 import { WorkspaceChat } from "./WorkspaceChat";
 import { ArtifactPane } from "./ArtifactPane";
 import { AI_SETTINGS_EVENT, getAISettings } from "@/lib/aiClient";
@@ -80,10 +78,6 @@ export const WorkspaceLayout = ({
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [artifactOpen, setArtifactOpen] = useState(true);
   const [mobileView, setMobileView] = useState<"chat" | "artifacts">("chat");
-  const [sidebarSearch, setSidebarSearch] = useState("");
-  const [pinnedOpen, setPinnedOpen] = useState(true);
-  const [recentsOpen, setRecentsOpen] = useState(true);
-  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [fileTarget, setFileTarget] = useState<{
     path: string;
     line?: number;
@@ -122,189 +116,6 @@ export const WorkspaceLayout = ({
     window.addEventListener(AI_SETTINGS_EVENT, syncSettings);
     return () => window.removeEventListener(AI_SETTINGS_EVENT, syncSettings);
   }, []);
-
-  const filteredSessions = sessions.filter((s) =>
-    s.repo.fullName.toLowerCase().includes(sidebarSearch.toLowerCase())
-  );
-  const pinnedSessions = filteredSessions.filter((s) => s.pinned);
-  const recentSessions = filteredSessions.filter((s) => !s.pinned);
-
-  const renderSessionRow = (s: WorkspaceSession, showLeadingIcon: boolean) => {
-    const isActive = s.id === activeSession.id;
-    const isMenuOpen = openMenuId === s.id;
-
-    return (
-      <div
-        key={s.id}
-        onClick={() => {
-          onSelectSession(s.id);
-          setOpenMenuId(null);
-          setMobileSidebarOpen(false);
-        }}
-        className={`group relative flex items-center justify-between gap-2 px-3 py-2 min-h-[44px] md:min-h-0 rounded-xl cursor-pointer transition-colors ${
-          isActive
-            ? "bg-[#e4e4e8] dark:bg-[#2a2a2e] text-zinc-900 dark:text-[#ececf1]"
-            : "text-zinc-700 dark:text-zinc-300 hover:bg-zinc-200/60 dark:hover:bg-white/[0.06]"
-        }`}
-      >
-        <div className="flex items-center gap-2.5 min-w-0 flex-1">
-          {showLeadingIcon && (
-            <MessageSquare size={14} className="text-zinc-500 dark:text-zinc-400 shrink-0" />
-          )}
-          <span className="text-sm md:text-[13px] font-medium truncate">{s.repo.fullName}</span>
-        </div>
-
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            setOpenMenuId(isMenuOpen ? null : s.id);
-          }}
-          aria-label="Chat options"
-          className={`w-11 h-11 md:w-auto md:h-auto md:p-1 flex items-center justify-center rounded-lg text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-300/60 dark:hover:bg-white/[0.1] transition-opacity shrink-0 ${
-            isActive || isMenuOpen ? "opacity-100" : "opacity-100 md:opacity-0 md:group-hover:opacity-100"
-          }`}
-        >
-          <MoreHorizontal size={16} />
-        </button>
-
-        {isMenuOpen && (
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="absolute right-2 top-full mt-1 w-36 rounded-xl bg-[#fcfcfd] dark:bg-[#212124] border border-zinc-900/[0.09] dark:border-white/[0.09] shadow-xl p-1 z-40"
-          >
-            <button
-              type="button"
-              onClick={() => {
-                onTogglePin(s.id);
-                setOpenMenuId(null);
-              }}
-              className="w-full flex items-center gap-2 px-2.5 py-2 md:py-1.5 min-h-[44px] md:min-h-0 rounded-lg text-sm md:text-xs text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.07] transition-colors"
-            >
-              <Pin size={13} />
-              <span>{s.pinned ? "Unpin" : "Pin"}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                onDeleteSession(s.id);
-                setOpenMenuId(null);
-              }}
-              className="w-full flex items-center gap-2 px-2.5 py-2 md:py-1.5 min-h-[44px] md:min-h-0 rounded-lg text-sm md:text-xs text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/10 transition-colors"
-            >
-              <Trash2 size={13} />
-              <span>Delete</span>
-            </button>
-          </div>
-        )}
-      </div>
-    );
-  };
-
-  const SidebarContent = (
-    <div className="h-full flex flex-col bg-[#ededf0]/95 dark:bg-[#141416] pb-[env(safe-area-inset-bottom)] md:pb-0">
-      {/* Dedicated Mobile Drawer Header Row */}
-      <div className="md:hidden flex items-center justify-between px-3 pt-[max(0.75rem,env(safe-area-inset-top))] pb-2 border-b border-zinc-900/[0.07] dark:border-white/[0.07]">
-        <span className="text-sm font-semibold text-zinc-900 dark:text-[#ececf1] px-1">
-          Workspaces
-        </span>
-        <button
-          type="button"
-          onClick={() => setMobileSidebarOpen(false)}
-          aria-label="Close Workspaces"
-          className="w-11 h-11 flex items-center justify-center rounded-xl text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-200/60 dark:hover:bg-white/[0.08] transition-colors"
-        >
-          <X size={18} />
-        </button>
-      </div>
-
-      <div className="p-3 space-y-2.5">
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              setMobileSidebarOpen(false);
-              onNewAnalysis();
-            }}
-            className="flex-1 flex items-center justify-center gap-2 px-3 py-2.5 min-h-[44px] md:min-h-0 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-sm md:text-xs font-semibold shadow-sm shadow-blue-600/20 transition-colors"
-          >
-            <Plus size={15} />
-            New Repository
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setSidebarOpen(false)}
-            title="Collapse Sidebar"
-            aria-label="Collapse Sidebar"
-            className="hidden md:flex p-2.5 rounded-xl bg-[#fcfcfd] dark:bg-[#1c1c1f] border border-zinc-900/[0.07] dark:border-white/[0.07] text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors shrink-0"
-          >
-            <PanelLeftClose size={16} />
-          </button>
-        </div>
-
-        {sessions.length > 2 && (
-          <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-[#fcfcfd] dark:bg-[#1c1c1f] border border-zinc-900/[0.07] dark:border-white/[0.07]">
-            <Search size={12} className="text-zinc-400 shrink-0" />
-            <input
-              type="text"
-              value={sidebarSearch}
-              onChange={(e) => setSidebarSearch(e.target.value)}
-              placeholder="Filter workspaces..."
-              className="w-full bg-transparent text-xs text-zinc-800 dark:text-zinc-200 placeholder:text-zinc-400 focus:outline-none"
-            />
-          </div>
-        )}
-      </div>
-
-      <div
-        className="flex-1 overflow-y-auto px-2.5 pb-4 space-y-4"
-        onClick={() => openMenuId && setOpenMenuId(null)}
-      >
-        {/* Pinned Section */}
-        {pinnedSessions.length > 0 && (
-          <div className="space-y-1">
-            <button
-              type="button"
-              onClick={() => setPinnedOpen(!pinnedOpen)}
-              className="w-full flex items-center gap-1 px-2 py-1 text-xs font-medium text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 transition-colors"
-            >
-              <span>Pinned</span>
-              {pinnedOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-            </button>
-            {pinnedOpen && (
-              <div className="space-y-0.5">
-                {pinnedSessions.map((s) => renderSessionRow(s, true))}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Recents Section */}
-        <div className="space-y-1">
-          <button
-            type="button"
-            onClick={() => setRecentsOpen(!recentsOpen)}
-            className="w-full flex items-center gap-1 px-2 py-1 text-xs font-medium text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 transition-colors"
-          >
-            <span>Recents</span>
-            {recentsOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-          </button>
-          {recentsOpen && (
-            <div className="space-y-0.5">
-              {recentSessions.length > 0 ? (
-                recentSessions.map((s) => renderSessionRow(s, false))
-              ) : (
-                <div className="px-3 py-2 text-xs text-zinc-400 dark:text-zinc-500">
-                  No recent chats
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      </div>
-    </div>
-  );
 
   return (
     <div
@@ -422,41 +233,18 @@ export const WorkspaceLayout = ({
 
       {/* Main Split Body */}
       <div className="flex-1 min-h-0 flex overflow-hidden relative">
-        {/* Collapsed Left Sidebar Rail (desktop) */}
-        {!sidebarOpen && (
-          <div className="hidden md:flex w-11 shrink-0 border-r border-zinc-900/[0.08] dark:border-white/[0.08] bg-[#ededf0]/70 dark:bg-[#141416] flex-col items-center pt-3">
-            <button
-              type="button"
-              onClick={() => setSidebarOpen(true)}
-              title="Open Sidebar"
-              aria-label="Open Sidebar"
-              className="p-2 rounded-lg text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-200/60 dark:hover:bg-white/[0.07] transition-colors"
-            >
-              <PanelLeftOpen size={16} />
-            </button>
-          </div>
-        )}
-        {/* Desktop Left Collapsible Sidebar */}
-        {sidebarOpen && (
-          <aside className="w-64 shrink-0 border-r border-zinc-900/[0.08] dark:border-white/[0.08] hidden md:block">
-            {SidebarContent}
-          </aside>
-        )}
-
-        {/* Mobile Sidebar Drawer */}
-        {mobileSidebarOpen && (
-          <div
-            className="md:hidden fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex"
-            onClick={() => setMobileSidebarOpen(false)}
-          >
-            <div
-              className="w-72 max-w-[85vw] h-full pl-[env(safe-area-inset-left)] border-r border-zinc-900/[0.08] dark:border-white/[0.08] shadow-2xl relative"
-              onClick={(e) => e.stopPropagation()}
-            >
-              {SidebarContent}
-            </div>
-          </div>
-        )}
+        <WorkspaceSidebar
+          sessions={sessions}
+          activeSessionId={activeSession.id}
+          sidebarOpen={sidebarOpen}
+          mobileSidebarOpen={mobileSidebarOpen}
+          onSetSidebarOpen={setSidebarOpen}
+          onSetMobileSidebarOpen={setMobileSidebarOpen}
+          onSelectSession={onSelectSession}
+          onDeleteSession={onDeleteSession}
+          onTogglePin={onTogglePin}
+          onNewAnalysis={onNewAnalysis}
+        />
 
         {/* Single Responsive Chat / Artifacts Mount (kept mounted on mobile to preserve state) */}
         {isMobile ? (
@@ -470,6 +258,7 @@ export const WorkspaceLayout = ({
                 onUpdateMessage={(msgId, updater) => onUpdateMessage(activeSession.id, msgId, updater)}
                 onUpdateRepo={(updated) => onUpdateRepo?.(activeSession.id, () => updated)}
                 onOpenCitation={handleOpenCitation}
+                onOpenSettings={onOpenSettings}
                 externalPrompt={externalPrompt}
                 onClearExternalPrompt={onClearExternalPrompt}
               />
@@ -480,6 +269,7 @@ export const WorkspaceLayout = ({
                 activeTab={activeSession.activeArtifact}
                 onTabChange={onSetArtifactTab}
                 onUpdateRepo={(updated) => onUpdateRepo?.(activeSession.id, () => updated)}
+                onOpenSettings={onOpenSettings}
                 fileTarget={fileTarget}
                 onNodeAction={(nodeId, action) => {
                   setMobileView("chat");
@@ -505,6 +295,7 @@ export const WorkspaceLayout = ({
                   onUpdateMessage={(msgId, updater) => onUpdateMessage(activeSession.id, msgId, updater)}
                   onUpdateRepo={(updated) => onUpdateRepo?.(activeSession.id, () => updated)}
                   onOpenCitation={handleOpenCitation}
+                  onOpenSettings={onOpenSettings}
                   externalPrompt={externalPrompt}
                   onClearExternalPrompt={onClearExternalPrompt}
                 />
@@ -520,6 +311,7 @@ export const WorkspaceLayout = ({
                       onTabChange={onSetArtifactTab}
                       onClose={() => setArtifactOpen(false)}
                       onUpdateRepo={(updated) => onUpdateRepo?.(activeSession.id, () => updated)}
+                      onOpenSettings={onOpenSettings}
                       fileTarget={fileTarget}
                       onNodeAction={(nodeId, action) => onTriggerFilePrompt(nodeId, action)}
                       onToggleTechDebt={(debtId) => onToggleTechDebt(activeSession.id, debtId)}
@@ -532,17 +324,75 @@ export const WorkspaceLayout = ({
 
             {/* Collapsed Artifacts Rail (desktop) */}
             {!artifactOpen && (
-              <div className="hidden sm:flex w-11 shrink-0 border-l border-zinc-900/[0.08] dark:border-white/[0.08] bg-[#fcfcfd]/80 dark:bg-[#212124]/80 flex-col items-center pt-3">
-                <button
-                  type="button"
-                  onClick={() => setArtifactOpen(true)}
-                  title="Open Artifacts Pane"
-                  aria-label="Open Artifacts Pane"
-                  className="p-2 rounded-lg text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-200/60 dark:hover:bg-white/[0.07] transition-colors"
-                >
-                  <PanelRightOpen size={16} />
-                </button>
-              </div>
+              <nav
+                aria-label="Collapsed Artifacts Pane"
+                className="hidden sm:flex w-[52px] shrink-0 border-l border-zinc-900/[0.08] dark:border-white/[0.08] bg-[#fcfcfd] dark:bg-[#212124] flex-col items-center py-2.5 gap-1.5 animate-in fade-in-0 slide-in-from-right-1 duration-150 motion-reduce:animate-none"
+              >
+                <Tooltip delayDuration={200}>
+                  <TooltipTrigger asChild>
+                    <button
+                      type="button"
+                      onClick={() => setArtifactOpen(true)}
+                      aria-label="Open Artifacts Pane"
+                      className="w-9 h-9 flex items-center justify-center rounded-lg text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-200/70 dark:hover:bg-white/[0.08] transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/60"
+                    >
+                      <PanelRightOpen size={16} />
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent side="left" className="text-xs font-medium">
+                    Open Artifacts Pane
+                  </TooltipContent>
+                </Tooltip>
+
+                <div className="w-6 h-px bg-zinc-900/[0.08] dark:bg-white/[0.08] my-0.5" />
+
+                <div className="flex flex-col items-center gap-1 w-full px-1.5">
+                  {(
+                    [
+                      { id: "summarize", label: "Summary", icon: FileText },
+                      { id: "visualize", label: "Code Map", icon: Network },
+                      { id: "readme", label: "README", icon: BookOpen },
+                      { id: "setup", label: "Setup", icon: Terminal },
+                      { id: "techdebt", label: "Tech Debt", icon: Bug },
+                      { id: "files", label: "Files", icon: FolderTree },
+                    ] as const
+                  ).map((tab) => {
+                    const Icon = tab.icon;
+                    const isActive = activeSession.activeArtifact === tab.id;
+                    return (
+                      <Tooltip key={tab.id} delayDuration={200}>
+                        <TooltipTrigger asChild>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onSetArtifactTab(tab.id);
+                              setArtifactOpen(true);
+                            }}
+                            aria-label={tab.label}
+                            aria-pressed={isActive}
+                            className={`relative w-9 h-9 flex items-center justify-center rounded-lg transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/60 ${
+                              isActive
+                                ? "bg-zinc-900/[0.06] dark:bg-white/[0.09] text-blue-600 dark:text-blue-400"
+                                : "text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-200/70 dark:hover:bg-white/[0.08]"
+                            }`}
+                          >
+                            {isActive && (
+                              <span
+                                aria-hidden="true"
+                                className="absolute right-0.5 top-2 bottom-2 w-[2.5px] rounded-full bg-blue-600 dark:bg-blue-400"
+                              />
+                            )}
+                            <Icon size={16} />
+                          </button>
+                        </TooltipTrigger>
+                        <TooltipContent side="left" className="text-xs font-medium">
+                          {tab.label}
+                        </TooltipContent>
+                      </Tooltip>
+                    );
+                  })}
+                </div>
+              </nav>
             )}
           </div>
         )}

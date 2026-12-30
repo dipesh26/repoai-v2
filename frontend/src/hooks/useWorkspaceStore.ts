@@ -10,6 +10,13 @@ import {
   markRemoteSessionDeleted,
   trimSessionForStorage,
 } from "@/lib/workspaceSync";
+import {
+  MAX_SESSIONS,
+  migrateSessions,
+  sortSessions,
+  enforceSessionLimit as enforceSessionLimitPure,
+  mergeSessionLists,
+} from "@/lib/sessionOrder";
 
 export interface ChatCitation {
   path: string;
@@ -27,6 +34,7 @@ export interface ChatMessage {
   model?: string;
   unverifiedNames?: string[];
   removedSentences?: number;
+  errorCode?: string;
   progressSteps?: ProgressEvent[];
   durationMs?: number;
   createdAt: string;
@@ -39,11 +47,13 @@ export interface WorkspaceSession {
   repo: AnalyzedRepo;
   messages: ChatMessage[];
   activeArtifact: ArtifactTabId;
+  createdAt: string;
+  updatedAt?: string;
   pinned?: boolean;
+  pinnedAt?: string | null;
 }
 
 const GUEST_STORAGE_KEY = "repoai-guest-sessions-v1";
-const MAX_SESSIONS = 15;
 const userStorageKey = (email: string) =>
   `repoai-workspace-sessions-v1-${email.trim().toLowerCase()}`;
 const deletedStorageKey = (email: string) =>
@@ -73,14 +83,8 @@ function saveDeletedIds(email: string, ids: string[]) {
 export function enforceSessionLimit(
   sessions: WorkspaceSession[],
   limit = MAX_SESSIONS
-): { kept: WorkspaceSession[]; evicted: WorkspaceSession[] } {
-  if (sessions.length <= limit) return { kept: sessions, evicted: [] };
-  const pinned = sessions.filter((s) => s.pinned);
-  const unpinned = sessions.filter((s) => !s.pinned);
-  const kept = [...pinned, ...unpinned].slice(0, limit);
-  const keptIds = new Set(kept.map((s) => s.id));
-  const evicted = sessions.filter((s) => !keptIds.has(s.id));
-  return { kept, evicted };
+): { kept: WorkspaceSession[]; evicted: WorkspaceSession[]; allPinnedBlocked: boolean } {
+  return enforceSessionLimitPure(sessions, limit);
 }
 
 function loadSessions(user: AuthUser | null): WorkspaceSession[] {
@@ -91,12 +95,12 @@ function loadSessions(user: AuthUser | null): WorkspaceSession[] {
       : sessionStorage.getItem(GUEST_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw) as WorkspaceSession[];
-    return Array.isArray(parsed)
-      ? parsed.map((s, idx) => ({
-          ...s,
-          id: s.id || `migrated-${s.repo?.id || idx}-${idx}`,
-        }))
-      : [];
+    if (!Array.isArray(parsed)) return [];
+    const withIds = parsed.map((s, idx) => ({
+      ...s,
+      id: s.id || `migrated-${s.repo?.id || idx}-${idx}`,
+    }));
+    return sortSessions(migrateSessions(withIds));
   } catch {
     return [];
   }
@@ -105,7 +109,8 @@ function loadSessions(user: AuthUser | null): WorkspaceSession[] {
 function persistSessions(user: AuthUser | null, sessions: WorkspaceSession[]) {
   if (typeof window === "undefined") return;
   try {
-    const trimmed = sessions.slice(0, 15).map(trimSessionForStorage);
+    const { kept } = enforceSessionLimitPure(sessions, MAX_SESSIONS);
+    const trimmed = kept.map(trimSessionForStorage);
     const serialized = JSON.stringify(trimmed);
     if (user) {
       localStorage.setItem(userStorageKey(user.email), serialized);
@@ -121,57 +126,13 @@ function mergeSessions(
   remote: WorkspaceSession[],
   local: WorkspaceSession[],
   deletedIds: Set<string> = new Set()
-): { merged: WorkspaceSession[]; localOnly: WorkspaceSession[]; evicted: WorkspaceSession[] } {
-  const localById = new Map<string, WorkspaceSession>();
-  for (const s of local) {
-    if (!deletedIds.has(s.id)) {
-      localById.set(s.id, s);
-    }
-  }
-
-  const seenIds = new Set<string>();
-  const seenRepos = new Set<string>();
-  const combined: WorkspaceSession[] = [];
-
-  for (const s of remote) {
-    if (deletedIds.has(s.id)) continue;
-    seenIds.add(s.id);
-    if (s.repo?.fullName) seenRepos.add(s.repo.fullName.toLowerCase());
-    const localMatch = localById.get(s.id);
-    const localHasContent = localMatch?.repo?.files?.some(
-      (f) => typeof f.content === "string" && f.content.length > 0
-    );
-    if (localMatch && localHasContent) {
-      combined.push({
-        ...s,
-        repo: {
-          ...s.repo,
-          files: localMatch.repo.files,
-        },
-      });
-    } else {
-      combined.push(s);
-    }
-  }
-
-  const localOnly: WorkspaceSession[] = [];
-  for (const s of local) {
-    if (deletedIds.has(s.id)) continue;
-    const repoKey = s.repo?.fullName?.toLowerCase();
-    if (seenIds.has(s.id) || (repoKey && seenRepos.has(repoKey))) continue;
-    seenIds.add(s.id);
-    if (repoKey) seenRepos.add(repoKey);
-    combined.push(s);
-    localOnly.push(s);
-  }
-
-  const { kept, evicted } = enforceSessionLimit(combined, MAX_SESSIONS);
-  const keptIds = new Set(kept.map((s) => s.id));
-  return {
-    merged: kept,
-    localOnly: localOnly.filter((s) => keptIds.has(s.id)),
-    evicted,
-  };
+): {
+  merged: WorkspaceSession[];
+  localOnly: WorkspaceSession[];
+  evicted: WorkspaceSession[];
+  allPinnedBlocked: boolean;
+} {
+  return mergeSessionLists(remote, local, deletedIds, MAX_SESSIONS);
 }
 
 export function useWorkspaceStore(user: AuthUser | null) {
@@ -180,6 +141,7 @@ export function useWorkspaceStore(user: AuthUser | null) {
     () => loadSessions(user)[0]?.id ?? null
   );
   const seqRef = useRef(0);
+  const lastCreatedMsRef = useRef(0);
   const prevUserKeyRef = useRef<string>(user ? user.email.toLowerCase() : "__guest__");
   const sessionsRef = useRef<WorkspaceSession[]>(sessions);
   sessionsRef.current = sessions;
@@ -292,16 +254,25 @@ export function useWorkspaceStore(user: AuthUser | null) {
 
   // Always create a brand-new chat session for each analysis
   const openRepoSession = useCallback(
-    (repo: AnalyzedRepo, initialTab: ArtifactTabId = "summarize") => {
+    (repo: AnalyzedRepo, initialTab: ArtifactTabId = "summarize"): string | null => {
+      const current = sessionsRef.current;
+      if (current.length >= MAX_SESSIONS && current.every((s) => s.pinned)) {
+        toast.error("All 15 sessions are pinned. Unpin one first.");
+        return null;
+      }
+
       const seq = ++seqRef.current;
-      const newSessionId = `session-${Date.now()}-${seq}`;
+      const createdMs = Math.max(Date.now(), lastCreatedMsRef.current + 1);
+      lastCreatedMsRef.current = createdMs;
+      const createdIso = new Date(createdMs).toISOString();
+      const newSessionId = `session-${createdMs}-${seq}`;
       const welcomeMessage: ChatMessage = {
-        id: `welcome-${Date.now()}-${seq}`,
+        id: `welcome-${createdMs}-${seq}`,
         role: "assistant",
         progressSteps: repo.analysisSteps,
         durationMs: repo.analysisDurationMs,
         content: `Indexed ${repo.fullName} (${repo.totalFiles} files, main language ${repo.mainLanguage || repo.language}).\n\nSummary, Code Map, README, Setup, and Tech Debt are ready on the right. Ask anything or type \`@\` to attach a file.`,
-        createdAt: new Date().toISOString(),
+        createdAt: createdIso,
       };
 
       const newSession: WorkspaceSession = {
@@ -309,9 +280,18 @@ export function useWorkspaceStore(user: AuthUser | null) {
         repo,
         messages: [welcomeMessage],
         activeArtifact: initialTab,
+        createdAt: createdIso,
+        updatedAt: createdIso,
       };
 
-      const { kept, evicted } = enforceSessionLimit([newSession, ...sessionsRef.current], MAX_SESSIONS);
+      const { kept, evicted, allPinnedBlocked } = enforceSessionLimit(
+        [newSession, ...current],
+        MAX_SESSIONS
+      );
+      if (allPinnedBlocked) {
+        toast.error("All 15 sessions are pinned. Unpin one first.");
+        return null;
+      }
       setSessions(kept);
       setActiveSessionId(newSessionId);
       if (user && evicted.length > 0) {
@@ -326,8 +306,11 @@ export function useWorkspaceStore(user: AuthUser | null) {
 
   const updateSessionRepo = useCallback(
     (sessionId: string, updater: (repo: AnalyzedRepo) => AnalyzedRepo) => {
+      const now = new Date().toISOString();
       setSessions((prev) =>
-        prev.map((s) => (s.id === sessionId ? { ...s, repo: updater(s.repo) } : s))
+        prev.map((s) =>
+          s.id === sessionId ? { ...s, repo: updater(s.repo), updatedAt: now } : s
+        )
       );
     },
     []
@@ -336,27 +319,38 @@ export function useWorkspaceStore(user: AuthUser | null) {
   const setActiveArtifact = useCallback(
     (tab: ArtifactTabId) => {
       if (!activeSession) return;
+      const now = new Date().toISOString();
       setSessions((prev) =>
-        prev.map((s) => (s.id === activeSession.id ? { ...s, activeArtifact: tab } : s))
+        prev.map((s) =>
+          s.id === activeSession.id ? { ...s, activeArtifact: tab, updatedAt: now } : s
+        )
       );
     },
     [activeSession]
   );
 
   const addMessage = useCallback((sessionId: string, message: ChatMessage) => {
+    const now = new Date().toISOString();
     setSessions((prev) =>
       prev.map((s) =>
-        s.id === sessionId ? { ...s, messages: [...s.messages, message] } : s
+        s.id === sessionId
+          ? { ...s, messages: [...s.messages, message], updatedAt: now }
+          : s
       )
     );
   }, []);
 
   const updateMessage = useCallback(
     (sessionId: string, messageId: string, updater: (msg: ChatMessage) => ChatMessage) => {
+      const now = new Date().toISOString();
       setSessions((prev) =>
         prev.map((s) =>
           s.id === sessionId
-            ? { ...s, messages: s.messages.map((m) => (m.id === messageId ? updater(m) : m)) }
+            ? {
+                ...s,
+                messages: s.messages.map((m) => (m.id === messageId ? updater(m) : m)),
+                updatedAt: now,
+              }
             : s
         )
       );
@@ -365,6 +359,7 @@ export function useWorkspaceStore(user: AuthUser | null) {
   );
 
   const toggleTechDebtResolved = useCallback((sessionId: string, debtId: string) => {
+    const now = new Date().toISOString();
     setSessions((prev) =>
       prev.map((s) =>
         s.id === sessionId
@@ -376,6 +371,7 @@ export function useWorkspaceStore(user: AuthUser | null) {
                   item.id === debtId ? { ...item, resolved: !item.resolved } : item
                 ),
               },
+              updatedAt: now,
             }
           : s
       )
@@ -383,8 +379,20 @@ export function useWorkspaceStore(user: AuthUser | null) {
   }, []);
 
   const togglePinSession = useCallback((sessionId: string) => {
+    const now = new Date().toISOString();
     setSessions((prev) =>
-      prev.map((s) => (s.id === sessionId ? { ...s, pinned: !s.pinned } : s))
+      sortSessions(
+        prev.map((s) => {
+          if (s.id !== sessionId) return s;
+          const nextPinned = !s.pinned;
+          return {
+            ...s,
+            pinned: nextPinned,
+            pinnedAt: nextPinned ? now : undefined,
+            updatedAt: now,
+          };
+        })
+      )
     );
   }, []);
 

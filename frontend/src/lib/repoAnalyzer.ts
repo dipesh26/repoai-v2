@@ -11,6 +11,7 @@ import {
   getAISettings,
   getAnalyzeRequestOptions,
   getApiBaseUrl,
+  getBackendOwnKeyHeaders,
   type RepoSummaryInsights,
 } from "@/lib/aiClient";
 import { getValidSupabaseToken } from "@/hooks/useAuth";
@@ -208,6 +209,7 @@ export interface AnalyzedRepo {
   analysis?: RepoAnalysisInfo;
   insights?: RepoInsightsData;
   insightsError?: string;
+  insightsErrorCode?: string;
 }
 
 export const SAMPLE_REPOS = [
@@ -1599,7 +1601,7 @@ function hydrateRepoFromRawFiles(repo: AnalyzedRepo): AnalyzedRepo {
 export interface AnalyzeGitHubRepoOptions {
   onRepoReady?: (repo: AnalyzedRepo) => void;
   onInsights?: (insights: RepoInsightsData) => void;
-  onInsightsError?: (message: string) => void;
+  onInsightsError?: (message: string, code?: string) => void;
 }
 
 export async function analyzeGitHubRepo(
@@ -1642,6 +1644,7 @@ export async function analyzeGitHubRepo(
 
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
+    ...getBackendOwnKeyHeaders(),
   };
 
   if (import.meta.env.DEV) {
@@ -1701,6 +1704,17 @@ export async function analyzeGitHubRepo(
 
     const errCode = typeof bodyJson?.error === "string" ? bodyJson.error : undefined;
     const errMsg = typeof bodyJson?.message === "string" ? bodyJson.message : undefined;
+
+    if (errCode === "bad_user_key") {
+      failStage("resolving_commit", BACKEND_STAGE_LABELS.resolving_commit, {
+        title: "Invalid API key",
+        reason: errMsg || "Your API key was rejected.",
+        whatToDo: "",
+        code: "bad_user_key",
+        httpStatus: response.status,
+        rawMessage: errMsg || "bad_user_key",
+      });
+    }
 
     if (response.status === 400 || errCode === "bad_url") {
       failStage("resolving_commit", BACKEND_STAGE_LABELS.resolving_commit, {
@@ -1762,16 +1776,29 @@ export async function analyzeGitHubRepo(
       receivedInsights = true;
       const ins = msg.insights as RepoInsightsData;
       if (hydratedRepo) {
-        hydratedRepo = { ...hydratedRepo, insights: ins, insightsError: undefined };
+        hydratedRepo = {
+          ...hydratedRepo,
+          insights: ins,
+          insightsError: undefined,
+          insightsErrorCode: undefined,
+        };
       }
       options?.onInsights?.(ins);
     } else if (msg.event === "insights_error") {
       receivedInsightsError = true;
-      const errText = "AI overview unavailable";
+      const errCode = typeof msg.code === "string" ? msg.code : undefined;
+      const errText =
+        errCode === "bad_user_key"
+          ? msg.message?.trim() || "Your API key was rejected."
+          : msg.message?.trim() || "AI overview unavailable";
       if (hydratedRepo) {
-        hydratedRepo = { ...hydratedRepo, insightsError: errText };
+        hydratedRepo = {
+          ...hydratedRepo,
+          insightsError: errText,
+          insightsErrorCode: errCode,
+        };
       }
-      options?.onInsightsError?.(errText);
+      options?.onInsightsError?.(errText, errCode);
     } else if (msg.event === "error") {
       streamError = { code: msg.code, message: msg.message };
     }

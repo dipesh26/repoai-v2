@@ -685,8 +685,12 @@ export const MarkdownRenderer = ({
       !/^\s*\d+\.\s+/.test(lines[i]) &&
       !/^\s*>\s?/.test(lines[i]) &&
       !/^(-{3,}|\*{3,}|_{3,})$/.test(lines[i].trim()) &&
-      !/^<\/?(details|div|p|center|h[1-4]|section)/i.test(lines[i].trim())
+      !/^<\/?(details|div|p|center|h[1-4]|section)\b/i.test(lines[i].trim())
     ) {
+      paraLines.push(lines[i].trim());
+      i++;
+    }
+    if (paraLines.length === 0 && i < lines.length) {
       paraLines.push(lines[i].trim());
       i++;
     }

@@ -208,3 +208,7 @@ Dipesh Mahajan — M.Tech Project.
 ## Credits
 
 Built with React, TypeScript, Vite, Tailwind CSS, Radix UI, Lucide Icons, Framer Motion, cmdk, react-force-graph-2d, react-resizable-panels, Sonner, and Supabase.
+
+## Change log
+
+- **2026-12-29**: Fixed sidebar history ordering and pinning (`src/lib/sessionOrder.ts`, `src/hooks/useWorkspaceStore.ts`, `src/lib/workspaceSync.ts`, `src/components/workspace/WorkspaceLayout.tsx`, `src/pages/Index.tsx`): sorted pinned sessions by `pinnedAt` descending and unpinned sessions by `createdAt` descending (never `updatedAt`), added idempotent legacy migration preserving visible order and tombstones, used `updatedAt` last-write-wins only for sync merges without repo-name deduplication, and updated the 15-session limit to evict the oldest unpinned session (or show a plain message without deleting anything if all 15 are pinned).
