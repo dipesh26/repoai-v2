@@ -11,7 +11,8 @@ from .config import LANG_BY_EXT, LOW_PRIORITY_DIRS
 INTENTS = [("improve", r"\b(improve|improvements?|refactor|better code)\b"),
            ("issues", r"\b(tech(nical)? debt|issues?|problems?|code smells?)\b"),
            ("dependencies", r"\b(dependenc\w+|libraries|library|packages?)\b"),
-           ("architecture", r"\b(architecture|overview|structured?|organi[sz]ed)\b")]
+           ("architecture", r"\b(architecture|overview|structured?|organi[sz]ed)\b"
+                            r"|\b(explain|describe|summari[sz]e|what (is|does))\b.{0,20}\b(repo|repository|project|codebase)\b")]
 CHECK_IDS = {"Circular imports": "td-circular", "Broken relative imports": "td-broken-imports",
              "Missing lockfile": "td-lockfile", "Oversized source files": "td-oversized",
              "Missing automated tests": "td-no-tests", "TypeScript strict mode": "td-strict"}

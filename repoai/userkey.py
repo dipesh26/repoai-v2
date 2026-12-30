@@ -49,6 +49,9 @@ def from_headers(headers):
         model = ""
     models = list(dict.fromkeys(DEFAULT_MODELS[provider] + ([model] if model else [])))
     chains = {stage: [(provider, m) for m in models] for stage in STAGES}
+    if provider == "gemini":                # the summary gets the larger model first, as with our own keys
+        chains["report"] = [(provider, "gemini-3.6-flash")] + chains["report"]
+        models = ["gemini-3.6-flash"] + models
     limits = {(provider, m): limits_for(provider, m) for m in models if limits_for(provider, m)}
     router = Router({provider: CLIENTS[provider](key)}, chains, limits, MemoryStore())
     router.own_key = True

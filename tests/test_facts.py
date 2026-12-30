@@ -17,6 +17,7 @@ ENTRY = {"insights": {"summary": [{"title": "What it is", "items": ["A demo."]}]
 class Facts(unittest.TestCase):
     def test_each_chip_has_its_own_data(self):
         labels = ["Explain architecture", "Find issues & tech debt", "Show key dependencies", "Suggest code improvements"]
+        self.assertEqual(facts.intent("Explain this Repo"), "architecture")
         self.assertEqual([facts.intent(x) for x in labels], ["architecture", "issues", "dependencies", "improve"])
         self.assertIsNone(facts.intent("What does the function that loads packages from the server do here?"))
         text = {k: facts.build(k, ENTRY)[0] for k in ("architecture", "improve")}

@@ -45,3 +45,10 @@ class Folders(unittest.TestCase):
         sections = [{"title": "How it is organised", "bullets": True,
                      "items": ["`cmd` \u2013 entry points.", "`pkg/`: core code.", "`nope` - x.", "Plain line."]}]
         self.assertEqual(summary.folder_descriptions(sections, {"cmd", "pkg"}), {"cmd": "entry points.", "pkg": "core code."})
+
+
+class NoTalkAboutTheInput(unittest.TestCase):
+    def test_sentences_about_the_material_are_dropped(self):
+        sections, _ = summary.clean("## What it is\nA tool.\n## How it works\nThe provided material does not show the flow.",
+                                    [], set(), "")
+        self.assertEqual([s["title"] for s in sections], ["What it is"])
