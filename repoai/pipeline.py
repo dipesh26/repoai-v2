@@ -13,7 +13,7 @@ import zipfile
 from collections import Counter
 from datetime import datetime, timezone
 
-from . import frontend_map, github, graph, resolve, search
+from . import frontend_map, github, graph, resolve, search, readme
 from .config import BIG_REPO_FILES, NOT_OUR_CODE, TEST_DATA
 from .config import (LANG_BY_EXT, LOW_PRIORITY_DIRS, MAX_FILE_BYTES, MIN_FILES_FOR_AI, PROGRESS_EVERY_S, SCHEMA,
                      ST_BUDGET, ST_LINK, ST_NOT_CODE, ST_NOT_IN_ARCHIVE, ST_PARSE_ERROR, ST_PARSED, ST_SKIPPED,
@@ -240,8 +240,13 @@ def analyze(repo, ref="HEAD", budget_s=TIME_BUDGET_S, extractor=None, clock=time
                 yield ev("repo", repo=repo_obj)
             else:
                 yield ev("result", result=result)
+            readme_name = next((q for q in sorted(paths) if "/" not in q and q.lower().startswith("readme")), None)
+            wants_draft = emit == "frontend" and (not readme_name or readme.is_short((read(readme_name) or b"").decode("utf-8", "replace")))
             if skip_ai:
-                yield ev("insights", insights={"claims": [], "folderDescriptions": {}, "modelLabel": "", "errors": []})
+                nothing = {"claims": [], "folderDescriptions": {}, "modelLabel": "", "errors": []}
+                if wants_draft:
+                    nothing["generatedReadme"] = readme.build(repo.split("/")[-1], [], paths, read, repo_obj.get("description") or "")
+                yield ev("insights", insights=nothing)
             elif router is not None:
                 from .ai import tasks
                 t_ai = clock()
@@ -269,8 +274,8 @@ def analyze(repo, ref="HEAD", budget_s=TIME_BUDGET_S, extractor=None, clock=time
                                 insights["modelLabel"] = ""          # no model name on the summary card
                                 insights["folderDescriptions"] = summary.folder_descriptions(
                                     insights["summary"], {f["name"] for f in repo_obj["topFolders"]})
-                                if not readme_path:
-                                    insights["generatedReadme"] = summary.readme(repo.split("/")[-1], insights["summary"])
+                                if wants_draft:
+                                    insights["generatedReadme"] = readme.build(repo.split("/")[-1], insights["summary"], paths, read)
                             except Exception as err:
                                 insights.setdefault("errors", []).append(f"summary: {type(err).__name__}")
                                 if getattr(router, "own_key", False):

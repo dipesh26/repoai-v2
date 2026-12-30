@@ -10,6 +10,7 @@ try:
 except Exception:
     HAVE = False
 
+from repoai import readme
 from repoai.ai import summary
 from repoai.ai.providers import Reply
 from repoai.ai.store import MemoryStore
@@ -29,7 +30,7 @@ class Router:
 class Readme(unittest.TestCase):
     def test_draft_has_a_title_and_the_sections(self):
         sections, _ = summary.clean(ANSWER, ["main.py"], {"hello"}, "")
-        self.assertEqual(summary.readme("demo", sections),
+        self.assertEqual(readme.build("demo", sections, ["main.py"], lambda p: None),
                          "# demo\n\nA tool that greets. Run `hello`.\n\n## Where to start\n\n- Read `main.py`.\n")
 
 

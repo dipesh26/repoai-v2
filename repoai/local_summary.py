@@ -5,6 +5,7 @@ The contents are used for this answer only: nothing is cached, stored or logged.
 import posixpath
 from collections import Counter
 
+from . import readme
 from .ai import summary
 from .chat import may_send
 from .config import ENTRY_NAMES, LANG_BY_EXT, OTHER_LANGS
@@ -38,7 +39,11 @@ def build(name, paths, files, extractor, router):
     repo_obj = {"topFolders": [{"name": n, "fileCount": c} for n, c in folders.most_common(8)],
                 "languageBreakdown": [{"language": n, "share": round(100 * c / total)} for n, c in langs.most_common(5)]}
     ordered = sorted(facts, key=lambda p: (posixpath.basename(p).lower() not in ENTRY_NAMES, p.count("/"), p))
-    ctx = {"repo": name, "paths": paths, "read": lambda p: files.get(p, "").encode(), "facts": facts,
+    ctx = {"repo": name, "paths": paths, "read": lambda p: files.get(p, "").encode() or None, "facts": facts,
            "external": {}, "key_files": [{"path": p} for p in ordered]}
     sections, _ = summary.write(router, repo_obj, ctx)
-    return {"summary": sections, "readme": summary.readme(name, sections)}
+    own = next((p for p in sorted(files) if "/" not in p and p.lower().startswith("readme")), None)
+    has_own = any("/" not in p and p.lower().startswith("readme") for p in paths)
+    # offer the draft when there is no README, or the one sent is very short
+    return {"summary": sections, "readme": readme.build(name, sections, paths, ctx["read"]),
+            "readmeIsShort": not has_own or (own is not None and readme.is_short(files[own]))}

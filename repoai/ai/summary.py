@@ -123,21 +123,6 @@ def write(router, repo_obj, ctx):
     return sections, reply.model
 
 
-def readme(name, sections):
-    """A README draft made from the checked sections. No further model call."""
-    out = [f"# {name}", ""]
-    for s in sections:
-        if s["title"] != "What it is":
-            out += [f"## {s['title']}", ""]
-        for item in s["items"]:
-            out.append(f"- {item}" if s["bullets"] else item)
-            if not s["bullets"]:
-                out.append("")
-        if s["bullets"]:
-            out.append("")
-    return "\n".join(out).strip() + "\n"
-
-
 def folder_descriptions(sections, folders):
     """The "How it is organised" bullets that start with a top folder name, for the structure list."""
     out = {}
