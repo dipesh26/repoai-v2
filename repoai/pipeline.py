@@ -273,6 +273,9 @@ def analyze(repo, ref="HEAD", budget_s=TIME_BUDGET_S, extractor=None, clock=time
                                     insights["generatedReadme"] = summary.readme(repo.split("/")[-1], insights["summary"])
                             except Exception as err:
                                 insights.setdefault("errors", []).append(f"summary: {type(err).__name__}")
+                                if getattr(router, "own_key", False):
+                                    from . import userkey
+                                    yield ev("ai_error", message=userkey.REJECTED)
                             yield ev("insights", insights=insights)
                         else:
                             yield ev(kind, **e)

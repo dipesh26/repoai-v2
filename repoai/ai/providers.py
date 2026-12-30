@@ -217,6 +217,7 @@ class GeminiClient(Client):
 
 class GroqClient(Client):
     provider = "groq"
+    tokens_field = "max_tokens"
 
     def __init__(self, key, base=None):
         super().__init__(key, base or os.environ.get("REPOAI_GROQ_BASE", "https://api.groq.com/openai/v1"))
@@ -229,7 +230,7 @@ class GroqClient(Client):
 
     def generate(self, model, prompt, max_tokens, temperature=0.2, timeout=60):
         body = {"model": model, "messages": [{"role": "user", "content": prompt}],
-                "max_tokens": max_tokens, "temperature": temperature}
+                self.tokens_field: max_tokens, "temperature": temperature}
         t = time.perf_counter()
         status, headers, text = self._post("/chat/completions", body, timeout)
         secs = round(time.perf_counter() - t, 3)
@@ -239,16 +240,16 @@ class GroqClient(Client):
         choice = (js.get("choices") or [{}])[0]
         usage = js.get("usage", {})
         keep = {k: v for k, v in headers.items() if k.startswith("x-ratelimit")}
-        return Reply(((choice.get("message") or {}).get("content") or ""), "groq", model,
+        return Reply(((choice.get("message") or {}).get("content") or ""), self.provider, model,
                      usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0), secs,
                      choice.get("finish_reason", ""), keep)
 
     def stream(self, model, prompt, max_tokens, temperature=0.2, timeout=60):
         body = {"model": model, "messages": [{"role": "user", "content": prompt}],
-                "max_tokens": max_tokens, "temperature": temperature, "stream": True}
+                self.tokens_field: max_tokens, "temperature": temperature, "stream": True}
         response = self._open_stream("/chat/completions", body, timeout)
         keep = {k.lower(): v for k, v in response.headers.items() if k.lower().startswith("x-ratelimit")}
-        reply = Reply("", "groq", model, headers=keep)
+        reply = Reply("", self.provider, model, headers=keep)
 
         def chunks():
             for js in self._events(response):

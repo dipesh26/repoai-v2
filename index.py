@@ -16,7 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
-from repoai import chat, frontend_stream, gate, github, local_summary, pipeline
+from repoai import chat, frontend_stream, gate, github, local_summary, pipeline, userkey
 from repoai.urls import parse_github_url
 from repoai.ai import discovery
 from repoai.ai.providers import GeminiClient, GroqClient, clean_key
@@ -28,7 +28,7 @@ BASE = Path(__file__).parent
 app = FastAPI(title="RepoAI v2", docs_url=None, redoc_url=None, openapi_url=None)
 ALLOWED_ORIGINS = [o.strip() for o in os.environ.get("ALLOWED_ORIGINS", "http://localhost:8080,http://127.0.0.1:8080").split(",") if o.strip()]
 app.add_middleware(CORSMiddleware, allow_origins=ALLOWED_ORIGINS, allow_methods=["GET", "POST", "OPTIONS"],
-                   allow_headers=["authorization", "content-type", "x-access-key"], max_age=600)
+                   allow_headers=["authorization", "content-type", "x-access-key", *userkey.HEADERS], max_age=600)
 INSTANCE = uuid.uuid4().hex[:8]
 STARTED = time.time()
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
@@ -85,6 +85,16 @@ def make_router():
     infos = model_infos(clients)
     limits = {(i.provider, i.id): i.limits for i in infos if i.limits}
     return Router(clients, discovery.build_chains(infos), limits, shared_store())
+
+
+def router_for(request):
+    """The visitor's own key when sent (never mixed with ours), else our keys."""
+    return userkey.from_headers(request.headers) or make_router()
+
+
+@app.exception_handler(userkey.BadUserKey)
+def bad_user_key(request, exc):
+    return JSONResponse({"error": "bad_user_key", "message": str(exc)}, status_code=400)
 
 
 def access_required():
@@ -210,6 +220,7 @@ def analyze_repo(request: Request, body: AnalyzeBody):
     ref = body.ref or url_ref or "HEAD"
     if bad_target(repo, ref):
         return JSONResponse({"error": "bad_url", "message": "That repository address or branch is not valid."}, status_code=400)
+    own = userkey.from_headers(request.headers)      # checked before anything is spent
     store = shared_store()
     try:
         sha = github.resolve_sha(repo, ref)
@@ -230,7 +241,7 @@ def analyze_repo(request: Request, body: AnalyzeBody):
         if wait:
             lock.release()
             return too_many("limit", "The hourly analysis limit is used up.", wait)
-        router = make_router() if body.ai else None
+        router = (own or make_router()) if body.ai else None
     except Exception:
         lock.release()
         raise
@@ -241,7 +252,7 @@ def analyze_repo(request: Request, body: AnalyzeBody):
                                    on_index=lambda found: gate.save_index(store, repo, sha, found)):
             yield from frontend_stream.translate(ev)
 
-    return ndjson(gate.record(events(), store, repo, sha, lock))
+    return ndjson(gate.record(events(), store, repo, sha, lock, keep_ai=own is None))
 
 
 class ChatBody(BaseModel):
@@ -262,6 +273,7 @@ def chat_route(body: ChatBody, request: Request):
     if not parsed or not github.SHA_RE.match(body.commitSha) or not message or len(message) > 4000:
         return JSONResponse({"error": "bad_request", "message": "A repository, commit and question are needed."}, status_code=400)
     repo, sha = parsed[0], body.commitSha
+    router = router_for(request)
     history = clean_history(body.history)
     store = shared_store()
     limited = chat_limit(store, request)
@@ -269,7 +281,7 @@ def chat_route(body: ChatBody, request: Request):
         return limited
     entry = gate.load(store, repo, sha) or {}
     start_here = [s.get("path") for s in entry.get("repo", {}).get("startHere", [])]
-    return ndjson(chat.answer(repo, sha, message, history, body.fileContext, start_here, make_router(),
+    return ndjson(chat.answer(repo, sha, message, history, body.fileContext, start_here, router,
                               gate.load_index(store, repo, sha), entry))
 
 
@@ -313,7 +325,7 @@ def local_chat_route(body: LocalChatBody, request: Request):
     if limited:
         return limited
     files = {f.path: f.content for f in body.files}
-    return ndjson(chat.answer_local(files, message, clean_history(body.history), body.fileContext, make_router()))
+    return ndjson(chat.answer_local(files, message, clean_history(body.history), body.fileContext, router_for(request)))
 
 
 class LocalSummaryBody(BaseModel):
@@ -340,13 +352,15 @@ def local_summary_route(body: LocalSummaryBody, request: Request):
     wait = gate.take_limit(store, uid, ip, bucket="sum", limit=LOCAL_SUMMARY_PER_HOUR)
     if wait:
         return too_many("limit", "The hourly summary limit is used up.", wait)
-    router = make_router()
+    router = router_for(request)
     if router is None:
         return JSONResponse({"error": "ai_unavailable", "message": "The summary is not available right now."}, status_code=503)
     try:
         return local_summary.build(name, body.paths, {f.path: f.content for f in body.files}, get_extractor(), router)
     except Exception as e:
         print(f"local summary failed: {type(e).__name__}")
+        if getattr(router, "own_key", False):
+            return JSONResponse({"error": "bad_user_key", "message": userkey.REJECTED}, status_code=400)
         return JSONResponse({"error": "ai_unavailable", "message": "No summary could be written. Try again shortly."},
                             status_code=503)
 

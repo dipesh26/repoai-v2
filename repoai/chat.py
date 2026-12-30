@@ -13,7 +13,7 @@ import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
-from . import facts, github, search
+from . import facts, github, search, userkey
 from .ai.router import AllModelsUnavailable
 from .config import (CHAT_TYPE_DELAY_S, CHAT_CITE_LINES, CHAT_CONTEXT_CHARS, CHAT_FILES, CHAT_LOCAL_FILES, CHAT_SMALL_CHARS, ENTRY_NAMES, LANG_BY_EXT, LOW_PRIORITY_DIRS,
                      MAX_FILE_BYTES, OTHER_LANGS)
@@ -172,6 +172,12 @@ def trim(shown, budget):
     return out
 
 
+def failure(router):
+    if getattr(router, "own_key", False):
+        return {"type": "error", "code": "bad_user_key", "message": userkey.REJECTED}
+    return {"type": "error", "code": "ai_unavailable", "message": "No answer could be written right now. Try again shortly."}
+
+
 def respond(subject, message, history, shown, words, known, router, known_facts=""):
     """Ask the model and stream only the sentences that pass the check."""
     yield {"type": "thinking", "content": "Read " + ", ".join(shown)}
@@ -256,7 +262,7 @@ def answer_local(files, message, history, attached, router):
         yield from respond("a project on the user's computer", message, history, shown, words, known, router)
     except Exception as e:
         print(f"chat failed: {type(e).__name__}")
-        yield {"type": "error", "code": "ai_unavailable", "message": "No answer could be written right now. Try again shortly."}
+        yield failure(router)
 
 
 def prompt(subject, question, history, shown, known_facts=""):
@@ -535,4 +541,4 @@ def answer(repo, sha, message, history, attached, start_here, router, index=None
         yield from respond(f"the repository {repo}", message, history, shown, words, known, router, known_facts)
     except Exception as e:  # short, and free of internals and keys
         print(f"chat failed: {type(e).__name__}")
-        yield {"type": "error", "code": "ai_unavailable", "message": "No answer could be written right now. Try again shortly."}
+        yield failure(router)

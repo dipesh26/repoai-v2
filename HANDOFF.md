@@ -53,6 +53,8 @@ Chat step 4 (29 Dec): `repoai/facts.py` gives the four chips (and short typed fo
 
 Chip fix (29 Dec): tech debt and dependency chips are written from saved data with no model (the model had reported passed checks as findings). Architecture and improvements stay model-written.
 
+Own key (29 Dec, user approved: replaces the browser-only plan): headers x-user-ai-provider (gemini|groq|openai), x-user-ai-key, x-user-ai-model on analyze, chat, chat/local, summary/local. All AI for that request uses it, never ours; 400 / event code bad_user_key on failure. Not stored or logged; AI output from a user's key is not cached. Frontend must send the headers and ai:true. ALLOW_USER_KEYS=0 turns it off. NOT run with real keys.
+
 Order: 1 connect frontend, 2 limits/cache/Supabase check, 3 Go + longer budgets + saved results, 4 chat (+ AI split, verify endpoint), 5 C/C++ then Linux and TensorFlow, 6 other languages. Demo 31 Dec, freeze 28 Dec.
 
 Not done: browser test of the new frontend and CORS, Go/C/C++, longer budgets, saved results, cache, limits, chat, AI split, verify endpoint. The AI `purpose` text is not verified. 936 React files had syntax errors.

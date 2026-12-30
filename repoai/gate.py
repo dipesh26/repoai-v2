@@ -148,7 +148,7 @@ def replay(entry, want_ai):
     yield {"event": "done", "partial": False, "timings": entry.get("timings", {}), "cached": True, "t": 0}
 
 
-def record(events, store, repo, sha, lock):
+def record(events, store, repo, sha, lock, keep_ai=True):
     """Pass events through, keep the lock alive, and save the result if the run completed fully."""
     entry, failed = {}, False
     try:
@@ -157,7 +157,7 @@ def record(events, store, repo, sha, lock):
             kind = ev["event"]
             if kind == "repo":
                 entry["repo"] = ev["repo"]
-            elif kind == "insights" and not ev["insights"].get("errors"):
+            elif kind == "insights" and keep_ai and not ev["insights"].get("errors"):   # a visitor's AI output is not shared
                 entry["insights"] = ev["insights"]
             elif kind == "error":
                 failed = True
