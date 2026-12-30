@@ -26,6 +26,13 @@ def our_keys(*a, **k):
 
 
 class Headers(unittest.TestCase):
+    def test_small_and_large_models_are_split(self):
+        groq = userkey.from_headers(dict(HEAD, **{"x-user-ai-provider": "groq"}))
+        self.assertEqual(groq.chains["summary"][0][1], "openai/gpt-oss-20b")
+        self.assertEqual(groq.chains["report"][0][1], "openai/gpt-oss-120b")
+        gemini = userkey.from_headers(HEAD)
+        self.assertEqual(gemini.chains["summary"][0][1], "gemini-3.5-flash-lite")
+
     def test_router_uses_only_the_given_provider(self):
         self.assertIsNone(userkey.from_headers({}))
         router = userkey.from_headers(dict(HEAD, **{"x-user-ai-model": "my-model"}))

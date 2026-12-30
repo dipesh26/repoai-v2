@@ -53,6 +53,8 @@ def from_headers(headers):
         chains["report"] = [(provider, "gemini-3.6-flash")] + chains["report"]
         models = ["gemini-3.6-flash"] + models
     limits = {(provider, m): limits_for(provider, m) for m in models if limits_for(provider, m)}
+    if provider == "groq":                  # small model for the file notes, large one for the summary and chat
+        chains["summary"] = [(provider, "openai/gpt-oss-20b")] + [c for c in chains["summary"] if c[1] != "openai/gpt-oss-20b"]
     router = Router({provider: CLIENTS[provider](key)}, chains, limits, MemoryStore())
     router.own_key = True
     return router
