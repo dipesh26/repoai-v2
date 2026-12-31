@@ -63,37 +63,74 @@ def setup(paths, read):
     return needs, install, list(dict.fromkeys(run))
 
 
+def split_original(text):
+    """(header, rest): the project's own title, logo, badges and opening text, then its own sections."""
+    lines, fenced = (text or "").replace("\r", "").split("\n"), False
+    for i, line in enumerate(lines):
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+        elif not fenced and re.match(r"##\s", line):
+            return "\n".join(lines[:i]).strip(), "\n".join(lines[i:]).strip()
+    return "\n".join(lines).strip(), ""
+
+
+def _plain(text):
+    """Ordinary prose: no highlighted code names."""
+    return re.sub(r"`([^`]*)`", r"\1", text)
+
+
 def build(name, sections, paths, read, description=""):
-    """The whole draft as Markdown."""
+    """The whole draft as Markdown.
+
+    What the project already wrote is kept exactly: its header comes first and its own sections last. The
+    generated sections go in between, leaving out any heading the project already has.
+    """
     by_title = {s["title"]: s for s in sections}
-    out = [f"# {name}", ""]
-    intro = by_title.get("What it is", {}).get("items") or ([description] if description else [])
+    top = sorted(p for p in paths if "/" not in p)
+    original = next((p for p in top if p.lower().startswith("readme") and p.lower().endswith((".md", ".markdown"))), None)
+    header, rest = split_original(_text(read, original)) if original else ("", "")
+    header = re.sub(r"(\n\s*(-{3,}|\*{3,}|_{3,}))+\s*$", "", header)
+    have = {h.strip().lower() for h in re.findall(r"(?m)^#{2,3}\s+(.+)$", rest)}
+
+    out = []
+    titled = re.search(r"(?m)^#\s|<h1", header) or re.search(r"!\[|<img", header)     # a logo already names it
+    if not titled:
+        out += [f"# {name}", ""]
+    if header:
+        out += [header, ""]
+    intro = by_title.get("What it is", {}).get("items") or ([description] if description and not header else [])
     for item in intro:
-        out += [item, ""]
+        out += [_plain(item), ""]
+    out += ["----", ""]
+
+    def add(heading, body):
+        if heading.lower() not in have:
+            out.extend([f"## {heading}", ""] + body + [""])
 
     def section(title):
         s = by_title.get(title)
-        if s:
-            out.extend([f"## {TITLES[title]}", ""])
-            out.extend(f"- {x}" for x in s["items"]) if s["bullets"] else out.extend(x + "\n" for x in s["items"])
-            out.append("")
+        if not s:
+            return
+        items = [_plain(x) for x in s["items"] if not x.lstrip("`* ").lower().startswith("readme")]
+        add(TITLES[title], [f"- {x}" for x in items] if s["bullets"] else ["\n\n".join(items)])
 
     section("What it can do")
     needs, install, run = setup(paths, read)
     if needs:
-        out += ["## Requirements", ""] + [f"- {n}" for n in needs] + [""]
+        add("Requirements", [f"- {n}" for n in needs])
     if install:
-        out += ["## Installation", "", "From a copy of this project:", "", "```bash"] + install + ["```", ""]
+        add("Installation", ["From a copy of this project:", "", "```bash"] + install + ["```"])
     if run:
-        out += ["## Running and testing", "", "```bash"] + run + ["```", ""]
+        add("Running and testing", ["```bash"] + run + ["```"])
     for title in ("How it works", "How it is organised", "Built with", "Where to start"):
         section(title)
     if not by_title:
-        files = sorted(p for p in paths if "/" not in p)[:15]
-        out += ["## Files", ""] + [f"- `{p}`" for p in files] + [""]
-    top = sorted(p for p in paths if "/" not in p)
+        add("Files", [f"- {p}" for p in top[:15]])
+    if rest:
+        out += ["----", "", rest, ""]
+        have |= {"contributing"} if re.search(r"(?i)contribut", rest) else set()
     for heading, pattern in (("Contributing", r"contributing"), ("License", r"licen[cs]e|copying")):
         found = next((p for p in top if re.match(pattern, posixpath.basename(p), re.I)), None)
         if found:
-            out += [f"## {heading}", "", f"See [{found}]({found}).", ""]
+            add(heading, [f"See [{found}]({found})."])
     return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip() + "\n"

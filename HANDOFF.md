@@ -57,6 +57,8 @@ Own key (29 Dec, user approved: replaces the browser-only plan): headers x-user-
 
 Generated README (30 Dec, user approved): `repoai/readme.py`. GitHub: `insights.generatedReadme` when there is no README or it has under 150 words, so it can exist while hasReadme is true. Local: /api/summary/local also returns `readmeIsShort`. CACHE_VERSION 9. Frontend: switch between Repository and Generated README.
 
+Generated README v2 (30 Dec): keeps the original's header (logo, badges, text) and its own sections, adds generated sections between, no inline code. User decided: no switch; show the generated one whenever it exists. CACHE_VERSION 10.
+
 Order: 1 connect frontend, 2 limits/cache/Supabase check, 3 Go + longer budgets + saved results, 4 chat (+ AI split, verify endpoint), 5 C/C++ then Linux and TensorFlow, 6 other languages. Demo 31 Dec, freeze 28 Dec.
 
 Not done: browser test of the new frontend and CORS, Go/C/C++, longer budgets, saved results, cache, limits, chat, AI split, verify endpoint. The AI `purpose` text is not verified. 936 React files had syntax errors.

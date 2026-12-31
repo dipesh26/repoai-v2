@@ -26,6 +26,22 @@ class Draft(unittest.TestCase):
         for absent in ("run lint", "make VAR", "Contributing", "docker"):
             self.assertNotIn(absent, text)
 
+    def test_original_logo_badges_and_sections_are_kept(self):
+        original = ('<p align="center"><img src="logo.svg"></p>\n\n![build](b.svg)\n\nA framework.\n\n---\n\n'
+                    '## Documentation\n\nSee [site][s].\n\n## Contributing\n\nRead the guide.\n\n[s]: http://x.y\n')
+        files = {"README.md": original.encode(), "CONTRIBUTING.md": b"", "LICENSE": b""}
+        sections = [{"title": "What it is", "bullets": False, "items": ["It uses `toCss` to write CSS."]},
+                    {"title": "Where to start", "bullets": True, "items": ["`README.md` gives links.", "`a.ts` starts it."]}]
+        text = readme.build("demo", sections, list(files), files.get)
+        self.assertTrue(text.startswith('<p align="center"><img src="logo.svg"></p>\n\n![build](b.svg)'))
+        self.assertIn("It uses toCss to write CSS.", text)
+        self.assertNotIn("`", text)
+        self.assertNotIn("README.md gives", text)
+        self.assertIn("## Documentation\n\nSee [site][s].", text)
+        self.assertIn("[s]: http://x.y", text)
+        self.assertEqual(text.count("## Contributing"), 1)
+        self.assertLess(text.index("## Where to start"), text.index("## Documentation"))
+
     def test_tiny_repo_with_no_readme_still_gets_a_draft(self):
         class Unused:
             def __getattr__(self, name):
@@ -34,4 +50,4 @@ class Draft(unittest.TestCase):
         with MockGitHub({"main.py": b"x = 1\n"}) as m:
             events = list(pipeline.analyze("o/r", "HEAD", emit="frontend", router=Unused()))
         draft = next(e for e in events if e["event"] == "insights")["insights"]["generatedReadme"]
-        self.assertIn("- `main.py`", draft)
+        self.assertIn("- main.py", draft)

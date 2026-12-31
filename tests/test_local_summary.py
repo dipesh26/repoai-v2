@@ -31,7 +31,7 @@ class Readme(unittest.TestCase):
     def test_draft_has_a_title_and_the_sections(self):
         sections, _ = summary.clean(ANSWER, ["main.py"], {"hello"}, "")
         self.assertEqual(readme.build("demo", sections, ["main.py"], lambda p: None),
-                         "# demo\n\nA tool that greets. Run `hello`.\n\n## Where to start\n\n- Read `main.py`.\n")
+                         "# demo\n\nA tool that greets. Run hello.\n\n----\n\n## Where to start\n\n- Read main.py.\n")
 
 
 @unittest.skipUnless(HAVE, "fastapi and httpx are not installed")
