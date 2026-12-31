@@ -247,10 +247,9 @@ export const ArtifactPane = ({
     return () => controller.abort();
   }, [repo, settingsVersion]);
 
-  const effectiveReadme =
-    !repo.hasReadme && (insights?.generatedReadme || repo.insights?.generatedReadme)
-      ? (insights?.generatedReadme || repo.insights?.generatedReadme)!
-      : repo.artifacts.readme;
+  const generatedReadme = (insights?.generatedReadme || repo.insights?.generatedReadme || "").trim();
+  const isGeneratedReadme = generatedReadme.length > 0;
+  const effectiveReadme = isGeneratedReadme ? generatedReadme : repo.artifacts.readme;
 
   const currentMarkdown =
     activeTab === "summarize"
@@ -278,7 +277,9 @@ export const ArtifactPane = ({
           evidence: readmeEvidence,
         })),
         modelLabel: "",
-        ...(!repo.hasReadme && result.readme ? { generatedReadme: result.readme } : {}),
+        ...((!repo.hasReadme || result.readmeIsShort) && result.readme
+          ? { generatedReadme: result.readme }
+          : {}),
       };
       setInsights(nextInsights);
       setInsightsError(null);
@@ -980,12 +981,12 @@ export const ArtifactPane = ({
                     <span>README.md</span>
                   </div>
                   <span
-                    className={`text-[10px] px-1.5 py-0.5 rounded-md font-medium ${repo.hasReadme
+                    className={`text-[10px] px-1.5 py-0.5 rounded-md font-medium ${repo.hasReadme && !isGeneratedReadme
                       ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
                       : "bg-zinc-900/[0.06] dark:bg-white/[0.07] text-zinc-500 dark:text-zinc-400"
                       }`}
                   >
-                    {repo.hasReadme ? "Repository README" : "Auto-generated"}
+                    {repo.hasReadme && !isGeneratedReadme ? "Repository README" : "Auto-generated"}
                   </span>
                 </div>
 

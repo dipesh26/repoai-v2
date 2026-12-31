@@ -1872,9 +1872,15 @@ export async function analyzeLocalFiles(
     status: "running",
     label: "Filtering ignored folders",
   });
-  const allRaw = Array.from(fileList).filter(
-    (f) => !f.webkitRelativePath.includes("node_modules/") && !f.webkitRelativePath.includes(".git/")
-  );
+  const allRaw = Array.from(fileList)
+    .filter(
+      (f) => !f.webkitRelativePath.includes("node_modules/") && !f.webkitRelativePath.includes(".git/")
+    )
+    .sort((a, b) => {
+      const aDepth = (a.webkitRelativePath || a.name).split("/").length;
+      const bDepth = (b.webkitRelativePath || b.name).split("/").length;
+      return aDepth - bDepth || (a.webkitRelativePath || a.name).localeCompare(b.webkitRelativePath || b.name);
+    });
 
   if (allRaw.length === 0) {
     const errInfo: ProgressError = {

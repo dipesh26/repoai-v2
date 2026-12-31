@@ -219,7 +219,9 @@ const Index = () => {
                 evidence: readmeEvidence,
               })),
               modelLabel: "",
-              ...(!localRepo.hasReadme && result.readme ? { generatedReadme: result.readme } : {}),
+              ...((!localRepo.hasReadme || result.readmeIsShort) && result.readme
+                ? { generatedReadme: result.readme }
+                : {}),
             };
             if (openedSessionId) {
               updateSessionRepo(openedSessionId, (prev) => ({

@@ -64,8 +64,38 @@ function isBadgeUrl(src: string): boolean {
 }
 
 function extractAttr(tag: string, attr: string): string | undefined {
-  const match = tag.match(new RegExp(`${attr}\\s*=\\s*["']([^"']*)["']`, "i"));
+  const match = tag.match(new RegExp(`(?:^|\\s)${attr}\\s*=\\s*["']([^"']*)["']`, "i"));
   return match?.[1];
+}
+
+function renderHtmlImg(
+  tag: string,
+  repoBaseUrl?: string,
+  key?: React.Key
+): React.ReactNode {
+  const rawSrc = extractAttr(tag, "src");
+  if (!rawSrc) return null;
+  const alt = extractAttr(tag, "alt") || "";
+  const width = extractAttr(tag, "width");
+  const height = extractAttr(tag, "height");
+  const imgUrl = resolveUrl(rawSrc, repoBaseUrl, { isImage: true });
+  if (!imgUrl) return null;
+  const badge = isBadgeUrl(imgUrl);
+  return (
+    <img
+      key={key}
+      src={imgUrl}
+      alt={alt}
+      width={width}
+      height={height}
+      loading="lazy"
+      className={
+        badge
+          ? "h-5 w-auto inline-block align-middle mr-1.5 my-0.5"
+          : "max-w-full rounded-xl my-1.5 inline-block"
+      }
+    />
+  );
 }
 
 function renderInline(
@@ -73,9 +103,9 @@ function renderInline(
   repoBaseUrl?: string,
   repoWebBaseUrl?: string
 ): React.ReactNode[] {
-  // Match: [![alt](img)](href), ![alt](src), [label](href), `code`, **bold**, *italic*, ~~strike~~, <img ...>, <a ...>...</a>, <br/?>
+  // Match: [![alt](img)](href), ![alt](src), [label](href), `code`, **bold**, *italic*, ~~strike~~, <picture>...</picture>, <img ...>, <a ...>...</a>, <br/?>
   const tokenRegex =
-    /(\[!\[[^\]]*\]\([^)]+\)\]\([^)]+\)|!\[[^\]]*\]\([^)]+\)|\[[^\]]+\]\([^)]+\)|`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*|~~[^~]+~~|<img\s+[^>]*\/?>|<a\s+[^>]*>.*?<\/a>|<br\s*\/?>)/gi;
+    /(\[!\[[^\]]*\]\([^)]+\)\]\([^)]+\)|!\[[^\]]*\]\([^)]+\)|\[[^\]]+\]\([^)]+\)|`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*|~~[^~]+~~|<picture(?:\s+[^>]*)?>.*?<\/picture>|<img\s+[^>]*\/?>|<a\s+[^>]*>.*?<\/a>|<br\s*\/?>)/gi;
 
   const parts = text.split(tokenRegex);
   return parts.map((part, idx) => {
@@ -145,31 +175,16 @@ function renderInline(
       );
     }
 
+    // HTML <picture> tag -> render its <img>
+    const pictureMatch = part.match(/^<picture(?:\s+[^>]*)?>(.*?)<\/picture>$/i);
+    if (pictureMatch) {
+      const imgTag = pictureMatch[1].match(/<img\s+[^>]*\/?>/i)?.[0];
+      return imgTag ? renderHtmlImg(imgTag, repoBaseUrl, idx) : null;
+    }
+
     // HTML <img> tag
     if (/^<img\s+/i.test(part)) {
-      const rawSrc = extractAttr(part, "src");
-      if (!rawSrc) return null;
-      const alt = extractAttr(part, "alt") || "";
-      const width = extractAttr(part, "width");
-      const height = extractAttr(part, "height");
-      const imgUrl = resolveUrl(rawSrc, repoBaseUrl, { isImage: true });
-      if (!imgUrl) return null;
-      const badge = isBadgeUrl(imgUrl);
-      return (
-        <img
-          key={idx}
-          src={imgUrl}
-          alt={alt}
-          width={width}
-          height={height}
-          loading="lazy"
-          className={
-            badge
-              ? "h-5 w-auto inline-block align-middle mr-1.5 my-0.5"
-              : "max-w-full rounded-xl my-1.5 inline-block"
-          }
-        />
-      );
+      return renderHtmlImg(part, repoBaseUrl, idx);
     }
 
     // Markdown link: [label](href)
@@ -204,23 +219,33 @@ function renderInline(
       const [, attrs, inner] = htmlLink;
       const rawHref = extractAttr(attrs, "href") || "#";
       const hrefUrl = resolveUrl(rawHref, repoWebBaseUrl);
+      const cleanedInner = inner
+        .replace(/<picture(?:\s+[^>]*)?>(.*?)<\/picture>/gi, (_, picInner) => {
+          return picInner.match(/<img\s+[^>]*\/?>/i)?.[0] ?? "";
+        })
+        .replace(/<(?!img\b)[^>]+>/gi, "");
       if (!hrefUrl) {
         return (
           <span key={idx} className="text-zinc-500 dark:text-zinc-400">
-            {renderInline(inner.replace(/<[^>]+>/g, ""), repoBaseUrl, repoWebBaseUrl)}
+            {renderInline(cleanedInner, repoBaseUrl, repoWebBaseUrl)}
           </span>
         );
       }
       const isAnchor = hrefUrl.startsWith("#");
+      const hasImg = /<img\s+/i.test(cleanedInner);
       return (
         <a
           key={idx}
           href={hrefUrl}
           target={isAnchor ? undefined : "_blank"}
           rel={isAnchor ? undefined : "noopener noreferrer"}
-          className="text-blue-600 dark:text-blue-400 hover:underline underline-offset-2 font-medium"
+          className={
+            hasImg
+              ? "inline-block align-middle mr-1.5 my-0.5 hover:opacity-85 transition-opacity"
+              : "text-blue-600 dark:text-blue-400 hover:underline underline-offset-2 font-medium"
+          }
         >
-          {renderInline(inner.replace(/<[^>]+>/g, ""), repoBaseUrl, repoWebBaseUrl)}
+          {renderInline(cleanedInner, repoBaseUrl, repoWebBaseUrl)}
         </a>
       );
     }

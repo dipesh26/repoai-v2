@@ -944,6 +944,7 @@ const MANIFEST_BASENAMES = new Set([
   "package.json",
   "pyproject.toml",
   "requirements.txt",
+  "setup.py",
   "go.mod",
   "cargo.toml",
   "pom.xml",
@@ -952,6 +953,8 @@ const MANIFEST_BASENAMES = new Set([
   "gemfile",
   "composer.json",
   "tsconfig.json",
+  "makefile",
+  "dockerfile",
 ]);
 
 function isNeverSendLocalFile(path: string, content: string): boolean {
@@ -1052,7 +1055,8 @@ export function selectLocalFilesForSummary(repo: AnalyzedRepo): {
       allPaths.push(f.path);
     }
   }
-  for (const f of repo.files) {
+  const sortedFilesForPaths = [...repo.files].sort(byDepthAndPath);
+  for (const f of sortedFilesForPaths) {
     if (allPaths.length >= LOCAL_SUMMARY_MAX_PATHS) break;
     if (f.type === "blob" && isValidLocalSummaryPath(f.path) && !pathSeen.has(f.path)) {
       pathSeen.add(f.path);
@@ -1077,7 +1081,7 @@ export class LocalSummaryError extends Error {
 export async function generateLocalFolderSummary(
   repo: AnalyzedRepo,
   signal?: AbortSignal
-): Promise<{ summary: RepoSummarySection[]; readme: string }> {
+): Promise<{ summary: RepoSummarySection[]; readme: string; readmeIsShort: boolean }> {
   const apiBase = getApiBaseUrl();
   if (!apiBase) {
     throw new LocalSummaryError("Backend is not configured (VITE_API_BASE_URL is missing).");
@@ -1157,11 +1161,13 @@ export async function generateLocalFolderSummary(
   const data = (await res.json()) as {
     summary?: RepoSummarySection[];
     readme?: string;
+    readmeIsShort?: boolean;
   };
   const summary = Array.isArray(data?.summary) ? data.summary : [];
   const readme = typeof data?.readme === "string" ? data.readme : "";
+  const readmeIsShort = Boolean(data?.readmeIsShort);
   if (summary.length === 0) {
     throw new LocalSummaryError("Summary could not be generated. Try again shortly.", 503);
   }
-  return { summary, readme };
+  return { summary, readme, readmeIsShort };
 }
