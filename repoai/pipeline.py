@@ -13,7 +13,7 @@ import zipfile
 from collections import Counter
 from datetime import datetime, timezone
 
-from . import frontend_map, github, graph, resolve, search, readme
+from . import frontend_map, github, graph, resolve, search, readme, contentscan
 from .config import BIG_REPO_FILES, NOT_OUR_CODE, TEST_DATA
 from .config import (LANG_BY_EXT, LOW_PRIORITY_DIRS, MAX_FILE_BYTES, MIN_FILES_FOR_AI, PROGRESS_EVERY_S, SCHEMA,
                      ST_BUDGET, ST_LINK, ST_NOT_CODE, ST_NOT_IN_ARCHIVE, ST_PARSE_ERROR, ST_PARSED, ST_SKIPPED,
@@ -119,6 +119,7 @@ def analyze(repo, ref="HEAD", budget_s=TIME_BUDGET_S, extractor=None, clock=time
                         pass
             yield ev("reading_start", source_files=len(cands))
             quick = len(cands) > BIG_REPO_FILES
+            scan = contentscan.ContentScan()
             last = clock()
             for n, p in enumerate(cands, 1):
                 if clock() > deadline:
@@ -127,7 +128,9 @@ def analyze(repo, ref="HEAD", budget_s=TIME_BUDGET_S, extractor=None, clock=time
                     budget_hit = True
                     break
                 try:
-                    f = extractor.extract(lang_of[p], z.read(members[p]), **({"quick": True} if quick else {}))
+                    data = z.read(members[p])
+                    scan.add(p, data)
+                    f = extractor.extract(lang_of[p], data, **({"quick": True} if quick else {}))
                 except Exception:
                     status[idx[p]] = ST_PARSE_ERROR
                     continue
@@ -232,7 +235,7 @@ def analyze(repo, ref="HEAD", budget_s=TIME_BUDGET_S, extractor=None, clock=time
             if on_index:
                 on_index(search.build_index(facts, edges))
             if emit == "frontend":
-                repo_obj = frontend_map.build_repo(
+                repo_obj = frontend_map.build_repo(content=scan.results(paths, config_text, not (budget_hit or truncated)), 
                     repo=repo, sha=sha, meta=meta, paths=paths, sizes=size_of, status=status, edges=edges,
                     ext_by_file=ext_by_file, externals=externals, key_files=key_files, unsupported=other,
                     config_text=config_text, read=read, broken=linked.broken, notes=notes,

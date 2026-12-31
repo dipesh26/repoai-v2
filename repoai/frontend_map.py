@@ -264,13 +264,16 @@ def _raw_files(paths, config_text, key_files, read):
 
 
 def build_repo(*, repo, sha, meta, paths, sizes, status, edges, ext_by_file, externals, key_files, unsupported,
-               config_text, read, broken, notes, partial, timings, files_read, parsers):
+               config_text, read, broken, notes, partial, timings, files_read, parsers, content=None):
     owner, name = repo.split("/", 1)
     meta = meta or {}
     breakdown, languages = language_breakdown(paths, sizes)
     folders, extra = top_folders(paths)
     graph, indeg = graph_data(edges, key_files)
     items, checks = techdebt.build_items(paths, sizes, edges, broken, config_text, partial)
+    if content:
+        order = {"critical": 0, "warning": 1, "info": 2}
+        items, checks = sorted(items + content[0], key=lambda i: order.get(i["severity"], 3)), checks + content[1]
     readme_path = next((p for p in sorted(paths) if "/" not in p and p.lower().startswith("readme")), None)
     raw = _raw_files(paths, config_text, key_files, read)
     main_lang = breakdown[0]["language"] if breakdown and breakdown[0]["language"] != "Other" else (meta.get("language") or "Unknown")

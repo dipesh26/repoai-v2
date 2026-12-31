@@ -59,6 +59,8 @@ Generated README (30 Dec, user approved): `repoai/readme.py`. GitHub: `insights.
 
 Generated README v2 (30 Dec): keeps the original's header (logo, badges, text) and its own sections, adds generated sections between, no inline code. User decided: no switch; show the generated one whenever it exists. CACHE_VERSION 10.
 
+Content checks (30 Dec): `repoai/contentscan.py` adds secrets (never the value), TODO/FIXME, console.log/debugger, committed .env files and unused npm dependencies (complete runs only). Code files only. CACHE_VERSION 11. Not run on Vercel.
+
 Order: 1 connect frontend, 2 limits/cache/Supabase check, 3 Go + longer budgets + saved results, 4 chat (+ AI split, verify endpoint), 5 C/C++ then Linux and TensorFlow, 6 other languages. Demo 31 Dec, freeze 28 Dec.
 
 Not done: browser test of the new frontend and CORS, Go/C/C++, longer budgets, saved results, cache, limits, chat, AI split, verify endpoint. The AI `purpose` text is not verified. 936 React files had syntax errors.

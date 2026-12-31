@@ -15,7 +15,9 @@ INTENTS = [("improve", r"\b(improve|improvements?|refactor|better code)\b"),
                             r"|\b(explain|describe|summari[sz]e|what (is|does))\b.{0,20}\b(repo|repository|project|codebase)\b")]
 CHECK_IDS = {"Circular imports": "td-circular", "Broken relative imports": "td-broken-imports",
              "Missing lockfile": "td-lockfile", "Oversized source files": "td-oversized",
-             "Missing automated tests": "td-no-tests", "TypeScript strict mode": "td-strict"}
+             "Missing automated tests": "td-no-tests", "TypeScript strict mode": "td-strict",
+             "Secret-looking strings": "td-secrets", "TODO and debug leftovers": "td-todos",
+             "Unused npm dependencies": "td-unused-deps"}
 MAX_CHARS = 6000
 
 
@@ -80,10 +82,12 @@ def written(kind, entry):
             out.append(("bullet", f"- **{item['title']}.** {item.get('description', '')}"
                                   + (f" For example: {', '.join(examples)}." if examples else "")))
         found = {item.get("id") for item in items}
-        clean = [c.lower() for c in repo["techDebtChecks"] if CHECK_IDS.get(c) not in found]
+        clean = [c.lower() for c in repo["techDebtChecks"] if CHECK_IDS.get(c) not in found and not (c == "TODO and debug leftovers" and "td-debug" in found)]
         if clean:
             out.append(("text", f"Also checked, with nothing found: {', '.join(clean)}."))
-        out.append(("text", "Secrets, TODO comments and unused dependencies are not checked yet."))
+        out.append(("text", "Secrets and leftovers are looked for only in the code files that were read. Secret values are never shown."
+                            if "Secret-looking strings" in repo["techDebtChecks"]
+                            else "Secrets, TODO comments and unused dependencies were not checked for this saved result."))
     elif kind == "dependencies" and repo.get("mainPackages"):
         out.append(("text", "These are the main external packages the code imports:"))
         for p in repo["mainPackages"]:
