@@ -14,6 +14,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 from . import facts, github, search, userkey
+from .ai import factcheck
 from .ai.router import AllModelsUnavailable
 from .config import (CHAT_TYPE_DELAY_S, CHAT_CITE_LINES, CHAT_CONTEXT_CHARS, CHAT_FILES, CHAT_LOCAL_FILES, CHAT_SMALL_CHARS, ENTRY_NAMES, LANG_BY_EXT, LOW_PRIORITY_DIRS,
                      MAX_FILE_BYTES, OTHER_LANGS)
@@ -204,24 +205,45 @@ def respond(subject, message, history, shown, words, known, router, known_facts=
             previous = kind
             yield from typed(gap + text)
 
+    material = "\n\n".join(f"FILE {p}\n" + "\n".join(rows[n] for n in sorted(rows)) for p, rows in shown.items())
+    material = (known_facts + "\n\n" if known_facts else "") + material
+    waiting, first_shown, rejected = [], False, []
+
+    def checked(blocks):
+        """A second model looks at the sentences of these blocks, then the names are checked and they are shown."""
+        parts = [(i, x) for i, (kind, text) in enumerate(blocks) if kind in ("text", "bullet")
+                 for x in factcheck.sentences_of(text)]
+        bad = factcheck.unsupported(router, [x for _, x in parts], material)
+        rejected.extend(parts[n][1] for n in bad)
+        for i, (kind, text) in enumerate(blocks):
+            if kind in ("text", "bullet") and bad:
+                text = " ".join(x for n, (j, x) in enumerate(parts) if j == i and n not in bad)
+                if not text or re.fullmatch(r"\s*([-*]|\d+[.)])\s*", text):
+                    continue
+            yield from emit(checker.push(kind, text))
+
     for piece in reply.chunks if reply.chunks is not None else [reply.text]:
         raw.append(piece)
         *lines, pending = (pending + piece).split("\n")
         for line in lines:
-            for block in splitter.feed(line):
-                yield from emit(checker.push(*block))
-    for block in splitter.feed(pending) + splitter.close():
-        yield from emit(checker.push(*block))
+            waiting += splitter.feed(line)
+            # the first paragraph is checked and shown early; the rest in one go, to save free quota
+            if not first_shown and any(kind in ("text", "bullet") for kind, _ in waiting):
+                yield from checked(waiting)
+                waiting, first_shown = [], True
+    waiting += splitter.feed(pending) + splitter.close()
+    yield from checked(waiting)
     yield from emit(checker.finish())
     if previous is None:                    # every block failed: keep the sentences that pass rather than say nothing
-        yield from emit(checker.salvage("".join(raw)))
+        yield from emit([(kind, text) for kind, text in checker.salvage("".join(raw))
+                         if not any(x in text for x in rejected)])
     answered = previous is not None
     if not answered:
         yield {"type": "token", "content": NOTHING}
     whole = "".join(raw)
     for path, first, last in (sources(whole, shown) or where_named(whole, shown)) if answered else []:
         yield {"type": "citation", "path": path, "startLine": first, "endLine": last}
-    yield {"type": "check", "unverifiedNames": [], "removedSentences": checker.removed}
+    yield {"type": "check", "unverifiedNames": [], "removedSentences": checker.removed + len(rejected)}
     yield {"type": "done", "model": reply.model, "tokens": reply.prompt_tokens + reply.completion_tokens}
 
 

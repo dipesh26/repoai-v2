@@ -49,6 +49,8 @@ def build_chains(infos):
         "report": q["large"] + g["large"] + main + rest,
         # Gemini first: its per-minute limit is large enough for much more code. Groq is the fast backup.
         "chat": main + rest + q["large"] + q["small"],
+        # The second opinion: start with a different model from the one that wrote the text.
+        "check": rest + q["small"] + main + q["large"],
     }
 
 

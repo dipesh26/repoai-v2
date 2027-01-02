@@ -55,6 +55,7 @@ def from_headers(headers):
     limits = {(provider, m): limits_for(provider, m) for m in models if limits_for(provider, m)}
     if provider == "groq":                  # small model for the file notes, large one for the summary and chat
         chains["summary"] = [(provider, "openai/gpt-oss-20b")] + [c for c in chains["summary"] if c[1] != "openai/gpt-oss-20b"]
+    chains["check"] = list(reversed([(provider, m) for m in DEFAULT_MODELS[provider]]))   # not the writer, if possible
     router = Router({provider: CLIENTS[provider](key)}, chains, limits, MemoryStore())
     router.own_key = True
     return router

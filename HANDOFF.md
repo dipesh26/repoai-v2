@@ -61,6 +61,8 @@ Generated README v2 (30 Dec): keeps the original's header (logo, badges, text) a
 
 Content checks (30 Dec): `repoai/contentscan.py` adds secrets (never the value), TODO/FIXME, console.log/debugger, committed .env files and unused npm dependencies (complete runs only). Code files only. CACHE_VERSION 11. Not run on Vercel.
 
+Second-model check (31 Dec, user said Go): `repoai/ai/factcheck.py`, router stage `check`. Summary checked once and cached; chat checked in at most two calls (first paragraph, then the rest). If the checker is unavailable or unreadable the answer is shown unchanged with no notice (user choice). CACHE_VERSION 12. NOT run with real models; effect not measured.
+
 Order: 1 connect frontend, 2 limits/cache/Supabase check, 3 Go + longer budgets + saved results, 4 chat (+ AI split, verify endpoint), 5 C/C++ then Linux and TensorFlow, 6 other languages. Demo 31 Dec, freeze 28 Dec.
 
 Not done: browser test of the new frontend and CORS, Go/C/C++, longer budgets, saved results, cache, limits, chat, AI split, verify endpoint. The AI `purpose` text is not verified. 936 React files had syntax errors.

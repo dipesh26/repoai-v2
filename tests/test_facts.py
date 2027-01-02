@@ -51,7 +51,8 @@ class Facts(unittest.TestCase):
                 self.prompt = ""
 
             def call(self, stage, prompt, n, **kw):
-                self.prompt = prompt
+                if stage == "chat":
+                    self.prompt = prompt
                 return Reply("It uses `flask` to serve pages.", "gemini", "m")
 
         router = Router()

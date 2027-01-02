@@ -9,6 +9,7 @@ import posixpath
 import re
 
 from ..chat import CODEISH, NAMES_OK, TICK
+from . import factcheck
 from ..config import LANG_BY_EXT, LOW_PRIORITY_DIRS, MANIFESTS
 
 SECTIONS = ["What it is", "What it can do", "How it works", "How it is organised", "Built with", "Where to start"]
@@ -112,12 +113,32 @@ def clean(answer, paths, symbols, facts):
     return [{"title": s, **found[s]} for s in SECTIONS if s in found], removed
 
 
+def double_check(router, sections, facts):
+    """Remove the sentences a second model finds unsupported. "What it is" is never left empty."""
+    flat = [(s, i, part) for s, sec in enumerate(sections) for i, item in enumerate(sec["items"])
+            for part in factcheck.sentences_of(item)]
+    bad = factcheck.unsupported(router, [part for _, _, part in flat], facts)
+    if not bad:
+        return sections
+    out = []
+    for s, sec in enumerate(sections):
+        items = [" ".join(part for n, (a, b, part) in enumerate(flat) if (a, b) == (s, i) and n not in bad)
+                 for i in range(len(sec["items"]))]
+        items = [x for x in items if x]
+        if items:
+            out.append({**sec, "items": items})
+        elif sec["title"] == "What it is":
+            out.append(sec)
+    return out
+
+
 def write(router, repo_obj, ctx):
     """Return (sections, model). Raises when no model can answer or nothing usable comes back."""
     facts = material(repo_obj, ctx)
     reply = router.call("report", prompt(ctx["repo"], facts), 1800, budget_s=40.0, per_call_timeout=30)
     symbols = {s.name for f in ctx["facts"].values() for s in f.symbols}
     sections, removed = clean(reply.text, ctx["paths"], symbols, facts)
+    sections = double_check(router, sections, facts)
     if not sections or sections[0]["title"] != "What it is":
         raise ValueError("the summary could not be used")
     return sections, reply.model
